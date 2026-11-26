@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ThingOfNull <16662311+ThingOfNull@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 08:01:25 +0800
+Subject: [PATCH] bluetooth: aidl: default: return after reporting an
+ initialization failure
+
+initialize() reported ALREADY_INITIALIZED or UNABLE_TO_OPEN_INTERFACE
+and then fell through, continuing setup on an invalid fd and reporting
+SUCCESS a second time. Return right after the failure callback.
+
+Change-Id: I42a68483f10c0313c977508959a13e5f13918a0a
+---
+ bluetooth/aidl/default/BluetoothHci.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/bluetooth/aidl/default/BluetoothHci.cpp b/bluetooth/aidl/default/BluetoothHci.cpp
+index 5ac3afef2c..748be1611c 100644
+--- a/bluetooth/aidl/default/BluetoothHci.cpp
++++ b/bluetooth/aidl/default/BluetoothHci.cpp
+@@ -166,6 +166,7 @@ void BluetoothHci::initialize(
+     ALOGE("initialize: Unexpected State %d", static_cast<int>(old_state));
+     close();
+     cb->initializationComplete(Status::ALREADY_INITIALIZED);
++    return;
+   }
+ 
+   mCb = cb;
+@@ -179,6 +180,7 @@ void BluetoothHci::initialize(
+     if (mFd < 0) {
+       mState = HalState::READY;
+       cb->initializationComplete(Status::UNABLE_TO_OPEN_INTERFACE);
++      return;
+     }
+   }
+ 
+-- 
+2.52.0
+

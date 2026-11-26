@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ThingOfNull <16662311+ThingOfNull@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 08:01:56 +0800
+Subject: [PATCH 5/5] android: u_gralloc: register the IMapper backend
+
+Build the stable-C IMapper backend with USE_IMAPPER4_METADATA_API as
+meson does when libui is available. Without it, NV12 buffers from
+minigbm (camera preview) cannot be described and SurfaceFlinger fails
+to import them through turnip.
+
+Change-Id: Ib8b8bc85368a883453a6b2b77bfc6dcc86544dcc
+---
+ src/freedreno/Android.bp      |  4 ++++
+ src/util/u_gralloc/Android.bp | 16 ++++++++++------
+ 2 files changed, 14 insertions(+), 6 deletions(-)
+
+diff --git a/src/freedreno/Android.bp b/src/freedreno/Android.bp
+index f9d7b5f659e..2340ea46108 100644
+--- a/src/freedreno/Android.bp
++++ b/src/freedreno/Android.bp
+@@ -277,6 +277,10 @@ cc_library_shared {
+             static_libs: [
+                 "mesa_u_gralloc",
+             ],
++            // Needed by the IMapper backend of mesa_u_gralloc.
++            shared_libs: [
++                "libui",
++            ],
+             header_libs: [
+                 "hwvulkan_headers",
+                 "libnativebase_headers",
+diff --git a/src/util/u_gralloc/Android.bp b/src/util/u_gralloc/Android.bp
+index 03e3d2c90ec..721c5137d81 100644
+--- a/src/util/u_gralloc/Android.bp
++++ b/src/util/u_gralloc/Android.bp
+@@ -36,22 +36,26 @@ cc_library_static {
+         "u_gralloc_internal.c",
+         "u_gralloc_libdrm.c",
+         "u_gralloc_qcom.c",
+-        "u_gralloc_imapper4_api.cpp",
++        "u_gralloc_imapper5_api.cpp",
+         "u_gralloc.c",
+     ],
++    /*
++     * Mirror meson: with libui available use the IMapper (stable C API)
++     * backend and register it.  Without USE_IMAPPER4_METADATA_API no mapper
++     * backend is registered, so buffers from allocators that are not
++     * CrOS/libdrm/qcom compatible (e.g. NV12 from minigbm) cannot be
++     * described and AHardwareBuffer import fails.
++     */
++    cflags: ["-DUSE_IMAPPER4_METADATA_API"],
+     c_std: "c11",
+     cpp_std: "c++17",
+-    static_libs: [
+-        "libgralloctypes",
+-        "android.hardware.graphics.mapper@4.0",
+-    ],
+     shared_libs: [
+         "libsync",
+         "libcutils",
+         "libhardware",
+         "liblog",
+         "libnativewindow",
+-        "libhidlbase",
++        "libui",
+         "libutils",
+     ],
+ }
+-- 
+2.52.0
+

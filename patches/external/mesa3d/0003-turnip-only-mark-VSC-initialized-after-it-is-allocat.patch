@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ThingOfNull <16662311+ThingOfNull@users.noreply.github.com>
+Date: Wed, 25 Nov 2026 00:37:40 +0800
+Subject: [PATCH 3/5] turnip: only mark VSC initialized after it is allocated
+
+On A6XX with has_preemption (the msm kernel accepts ALLOW_PREEMPT whenever
+it would not preempt), tu6_tile_render_begin() calls tu_emit_vsc() before
+any binning pass ran tu6_lazy_init_vsc().  tu_emit_vsc() set
+vsc_initialized=true, so the later binning pass skipped the lazy init and
+ran with VSC base/pitch 0 (devcoredump 1124: VSC_*_BASE=0, STRIDE=0,
+COND_WRITE5 REF=0xffffffc0), wedging the A620 CP and looping recovery.
+Set the flag in tu6_lazy_init_vsc() instead, as upstream mesa does.
+
+Change-Id: I66883979be967de61f518fcf302bbfc0864805b7
+---
+ src/freedreno/vulkan/tu_cmd_buffer.cc | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_cmd_buffer.cc b/src/freedreno/vulkan/tu_cmd_buffer.cc
+index 4a972e2f230..26ae75ce3fb 100644
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -209,6 +209,7 @@ tu6_lazy_init_vsc(struct tu_cmd_buffer *cmd)
+    cmd->vsc_draw_strm_va = vsc_bo->iova + cmd->vsc_prim_strm_pitch * num_vsc_pipes;
+    cmd->vsc_draw_strm_size_va = vsc_bo->iova + size0;
+    cmd->vsc_prim_strm_va = vsc_bo->iova;
++   cmd->vsc_initialized = true;
+ }
+ 
+ template <chip CHIP>
+@@ -231,8 +232,6 @@ tu_emit_vsc(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+       tu_cs_emit(cs, A6XX_CP_SET_PSEUDO_REG__0_PSEUDO_REG(VSC_PIPE_DATA_PRIM_BASE));
+       tu_cs_emit_qw(cs, cmd->vsc_prim_strm_va);
+    }
+-
+-   cmd->vsc_initialized = true;
+ }
+ 
+ /* This workaround, copied from the blob, seems to ensure that the BVH node
+-- 
+2.52.0
+

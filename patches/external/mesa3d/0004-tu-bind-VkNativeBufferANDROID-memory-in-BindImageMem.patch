@@ -1,0 +1,82 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ThingOfNull <16662311+ThingOfNull@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 04:49:52 +0800
+Subject: [PATCH 4/5] tu: bind VkNativeBufferANDROID memory in BindImageMemory2
+
+The Android loader implements deferred swapchain allocation
+(VK_EXT_swapchain_maintenance1) by creating the swapchain images without
+memory and binding a gralloc buffer from vkAcquireNextImageKHR through
+VkNativeBufferANDROID. On Android tu_BindImageMemory2() only had an
+UNREACHABLE() for that case, so the bind fell through with a NULL
+VkDeviceMemory and dereferenced it, faulting in tu_BindImageMemory2()
+for every application that presents through ANGLE.
+
+Lay the image out from the ANB gralloc buffer and import it, the same
+way vkCreateImage() does when it is given VkNativeBufferANDROID, and
+report the result through VkBindMemoryStatusKHR.
+
+Verified on vangogh (SM7250 / a650, LineageOS 23): AIDA64 used to
+SIGSEGV on its first eglSwapBuffers -> vkAcquireNextImageKHR; it now
+renders continuously (GLThread stable, GPU frames submitted). WebView
+(browser) over Skia Vulkan and Settings still work with no new
+tombstones.
+
+Change-Id: I2480124aa2059c04e0437f67c840a892ab143ef3
+---
+ src/freedreno/vulkan/tu_image.cc | 40 ++++++++++++++++++++++++++++++--
+ 1 file changed, 38 insertions(+), 2 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index 44548feb993..83cc3f4d0ab 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -915,8 +915,44 @@ tu_BindImageMemory2(VkDevice _device,
+ 
+       if (!mem) {
+ #if DETECT_OS_ANDROID
+-         /* TODO handle VkNativeBufferANDROID */
+-         UNREACHABLE("VkBindImageMemoryInfo with no memory");
++         /* Deferred swapchain allocation (VK_EXT_swapchain_maintenance1):
++          * the loader creates the VkImage without a gralloc buffer and binds
++          * one here, from vkAcquireNextImageKHR, through VkNativeBufferANDROID.
++          * Lay the image out from the gralloc buffer and import it, as
++          * vkCreateImage does for VkNativeBufferANDROID.
++          */
++         const VkNativeBufferANDROID *native_buffer =
++            vk_find_struct_const(pBindInfos[i].pNext, NATIVE_BUFFER_ANDROID);
++         const VkBindMemoryStatusKHR *anb_status =
++            vk_find_struct_const(pBindInfos[i].pNext, BIND_MEMORY_STATUS_KHR);
++         VkResult anb_result = VK_ERROR_UNKNOWN;
++
++         if (native_buffer) {
++            const VkImageCreateInfo anb_create_info = {
++               .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++               .pNext = native_buffer,
++            };
++            VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
++            VkSubresourceLayout a_plane_layouts[TU_MAX_PLANE_COUNT];
++
++            anb_result = vk_android_get_anb_layout(
++               &anb_create_info, &eci, a_plane_layouts, TU_MAX_PLANE_COUNT);
++            if (anb_result == VK_SUCCESS) {
++               image->total_size = 0;
++               anb_result = TU_CALLX(device, tu_image_update_layout)(
++                  device, image, eci.drmFormatModifier, a_plane_layouts);
++            }
++            /* The import binds the new memory through this function. */
++            if (anb_result == VK_SUCCESS)
++               anb_result = vk_android_import_anb(
++                  &device->vk, &anb_create_info, NULL, &image->vk);
++         }
++
++         if (anb_status)
++            *anb_status->pResult = anb_result;
++         if (anb_result != VK_SUCCESS)
++            return vk_error(device, anb_result);
++         continue;
+ #else
+          const VkBindImageMemorySwapchainInfoKHR *swapchain_info =
+             vk_find_struct_const(pBindInfos[i].pNext,
+-- 
+2.52.0
+

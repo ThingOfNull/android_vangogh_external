@@ -1,0 +1,197 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ThingOfNull <16662311+ThingOfNull@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 08:01:25 +0800
+Subject: [PATCH] camera: device: 3.2: keep the prebuilt vendor provider
+ working
+
+Export the CameraDevice constructors under the historical
+common::V1_0::helper mangled names used by the prebuilt 2.4 legacy
+provider, and handle handles the platform mapper cannot import.
+
+Change-Id: I8e38f584e003a921485bbda45aad6875cfbe5c74
+---
+ camera/device/3.2/default/CameraDevice.cpp    | 50 +++++++++++++++++++
+ .../3.2/default/CameraDeviceSession.cpp       | 45 +++++++++++++++--
+ .../device/3.2/default/CameraDeviceSession.h  |  7 +++
+ 3 files changed, 98 insertions(+), 4 deletions(-)
+
+diff --git a/camera/device/3.2/default/CameraDevice.cpp b/camera/device/3.2/default/CameraDevice.cpp
+index 4f85b58cf9..84b64cd365 100644
+--- a/camera/device/3.2/default/CameraDevice.cpp
++++ b/camera/device/3.2/default/CameraDevice.cpp
+@@ -17,6 +17,8 @@
+ #define LOG_TAG "CamDev@3.2-impl"
+ #include <log/log.h>
+ 
++#include <new>
++
+ #include <utils/Vector.h>
+ #include <utils/Trace.h>
+ #include "CameraDevice_3_2.h"
+@@ -309,6 +311,54 @@ sp<CameraDeviceSession> CameraDevice::createSession(camera3_device_t* device,
+ 
+ // End of methods from ::android::hardware::camera::device::V3_2::ICameraDevice.
+ 
++/*
++ * ABI compatibility with the prebuilt vendor camera provider.
++ *
++ * The vendor image ships a prebuilt camera provider (2.4 legacy provider and
++ * the 3.3/3.4/3.5 device wrappers) compiled against an older AOSP tree where
++ * helper::CameraModule was declared in the android::hardware::camera::common::
++ * V1_0::helper namespace. The provider constructs CameraDevice objects through
++ * that symbol name, so export a forwarding entry point under the historical
++ * mangled name. The CameraDevice layout and constructor signature are
++ * otherwise unchanged.
++ */
++__attribute__((used, visibility("default")))
++void cameraDeviceCtorV1_0Compat(
++        CameraDevice *self,
++        const sp<::android::hardware::camera::common::helper::CameraModule>& module,
++        const std::string& cameraId,
++        const SortedVector<std::pair<std::string, std::string>>& cameraDeviceNames)
++        asm("_ZN7android8hardware6camera6device4V3_214implementation12CameraDeviceC1ENS_2spINS1_6common4V1_06helper12CameraModuleEEERKNSt3__112basic_stringIcNSC_11char_traitsIcEENSC_9allocatorIcEEEERKNS_12SortedVectorINSC_4pairISI_SI_EEEE");
++
++__attribute__((used, visibility("default")))
++void cameraDeviceCtorV1_0Compat(
++        CameraDevice *self,
++        const sp<::android::hardware::camera::common::helper::CameraModule>& module,
++        const std::string& cameraId,
++        const SortedVector<std::pair<std::string, std::string>>& cameraDeviceNames)
++{
++    new (static_cast<void *>(self)) CameraDevice(module, cameraId, cameraDeviceNames);
++}
++
++/* Base-object constructor variant used by the prebuilt CameraDevice_3_3/3_4/3_5. */
++__attribute__((used, visibility("default")))
++void cameraDeviceBaseCtorV1_0Compat(
++        CameraDevice *self,
++        const sp<::android::hardware::camera::common::helper::CameraModule>& module,
++        const std::string& cameraId,
++        const SortedVector<std::pair<std::string, std::string>>& cameraDeviceNames)
++        asm("_ZN7android8hardware6camera6device4V3_214implementation12CameraDeviceC2ENS_2spINS1_6common4V1_06helper12CameraModuleEEERKNSt3__112basic_stringIcNSC_11char_traitsIcEENSC_9allocatorIcEEEERKNS_12SortedVectorINSC_4pairISI_SI_EEEE");
++
++__attribute__((used, visibility("default")))
++void cameraDeviceBaseCtorV1_0Compat(
++        CameraDevice *self,
++        const sp<::android::hardware::camera::common::helper::CameraModule>& module,
++        const std::string& cameraId,
++        const SortedVector<std::pair<std::string, std::string>>& cameraDeviceNames)
++{
++    new (static_cast<void *>(self)) CameraDevice(module, cameraId, cameraDeviceNames);
++}
++
+ } // namespace implementation
+ }  // namespace V3_2
+ }  // namespace device
+diff --git a/camera/device/3.2/default/CameraDeviceSession.cpp b/camera/device/3.2/default/CameraDeviceSession.cpp
+index 6e5c714251..2226fd0f8d 100644
+--- a/camera/device/3.2/default/CameraDeviceSession.cpp
++++ b/camera/device/3.2/default/CameraDeviceSession.cpp
+@@ -287,7 +287,27 @@ Status CameraDeviceSession::importBuffer(int32_t streamId,
+     if (cbs.count(bufId) == 0) {
+         // Register a newly seen buffer
+         buffer_handle_t importedBuf = buf;
+-        sHandleImporter.importBuffer(importedBuf);
++        if (!sHandleImporter.importBuffer(importedBuf)) {
++            /*
++             * The platform mapper failed to import the handle, most likely
++             * because the buffer was allocated through a different gralloc
++             * implementation. Duplicate the handle (including its dmabuf
++             * file descriptors) instead of caching the raw pointer: the raw
++             * handle only lives in the HIDL transaction that delivers the
++             * request, and the HAL would read freed memory for every later
++             * request reusing this buffer id.
++             */
++            importedBuf = native_handle_clone(buf);
++            if (importedBuf == nullptr) {
++                ALOGE("%s: failed to import or clone buffer for stream %d",
++                        __FUNCTION__, streamId);
++                return Status::INTERNAL_ERROR;
++            }
++            ALOGD("%s: mapper could not import buffer for stream %d"
++                    " (bufferId %" PRIu64 "), using duplicated handle",
++                    __FUNCTION__, streamId, bufId);
++            mClonedBuffers.insert(importedBuf);
++        }
+         if (importedBuf == nullptr) {
+             ALOGE("%s: output buffer for stream %d is invalid!", __FUNCTION__, streamId);
+             return Status::INTERNAL_ERROR;
+@@ -299,6 +319,23 @@ Status CameraDeviceSession::importBuffer(int32_t streamId,
+     return Status::OK;
+ }
+ 
++// Needs to get called after acquiring 'mInflightLock'
++void CameraDeviceSession::releaseBufferLocked(buffer_handle_t handle) {
++    if (handle == nullptr) {
++        return;
++    }
++
++    auto it = mClonedBuffers.find(handle);
++    if (it != mClonedBuffers.end()) {
++        mClonedBuffers.erase(it);
++        native_handle_close(const_cast<native_handle_t*>(handle));
++        native_handle_delete(const_cast<native_handle_t*>(handle));
++        return;
++    }
++
++    sHandleImporter.freeBuffer(handle);
++}
++
+ Status CameraDeviceSession::importRequest(
+         const CaptureRequest& request,
+         hidl_vec<buffer_handle_t*>& allBufPtrs,
+@@ -1100,7 +1137,7 @@ Return<void> CameraDeviceSession::configureStreams(
+ // Needs to get called after acquiring 'mInflightLock'
+ void CameraDeviceSession::cleanupBuffersLocked(int id) {
+     for (auto& pair : mCirculatingBuffers.at(id)) {
+-        sHandleImporter.freeBuffer(pair.second);
++        releaseBufferLocked(pair.second);
+     }
+     mCirculatingBuffers[id].clear();
+     mCirculatingBuffers.erase(id);
+@@ -1117,7 +1154,7 @@ void CameraDeviceSession::updateBufferCaches(const hidl_vec<BufferCache>& caches
+         CirculatingBuffers& cbs = cbsIt->second;
+         auto it = cbs.find(cache.bufferId);
+         if (it != cbs.end()) {
+-            sHandleImporter.freeBuffer(it->second);
++            releaseBufferLocked(it->second);
+             cbs.erase(it);
+         } else {
+             ALOGE("%s: stream %d buffer %" PRIu64 " is not cached",
+@@ -1330,7 +1367,7 @@ Return<void> CameraDeviceSession::close()  {
+         for(auto& pair : mCirculatingBuffers) {
+             CirculatingBuffers& buffers = pair.second;
+             for (auto& p2 : buffers) {
+-                sHandleImporter.freeBuffer(p2.second);
++                releaseBufferLocked(p2.second);
+             }
+             buffers.clear();
+         }
+diff --git a/camera/device/3.2/default/CameraDeviceSession.h b/camera/device/3.2/default/CameraDeviceSession.h
+index 0db926d9f9..08e04382d3 100644
+--- a/camera/device/3.2/default/CameraDeviceSession.h
++++ b/camera/device/3.2/default/CameraDeviceSession.h
+@@ -26,6 +26,7 @@
+ #include <deque>
+ #include <map>
+ #include <memory>
++#include <set>
+ #include <unordered_map>
+ #include <utility>
+ #include "CameraMetadata.h"
+@@ -172,6 +173,12 @@ protected:
+     typedef std::unordered_map<uint64_t, buffer_handle_t> CirculatingBuffers;
+     // Stream ID -> circulating buffers map
+     std::map<int, CirculatingBuffers> mCirculatingBuffers;
++    // Handles the HAL duplicated itself because the platform mapper couldn't
++    // import them. They must be released with native_handle_close/delete
++    // instead of going back through the mapper. Guarded by mInflightLock.
++    std::set<buffer_handle_t> mClonedBuffers;
++    // Release a circulating buffer, handling HAL-owned clones.
++    void releaseBufferLocked(buffer_handle_t handle);
+ 
+     static HandleImporter sHandleImporter;
+     static buffer_handle_t sEmptyBuffer;
+-- 
+2.52.0
+
