@@ -331,7 +331,9 @@ int DebayerCpu::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
 								  formats::ARGB8888,
 								  formats::BGR888,
 								  formats::XBGR8888,
-								  formats::ABGR8888 });
+								  formats::ABGR8888,
+								  formats::NV12,
+								  formats::NV21 });
 		return 0;
 	}
 
@@ -346,7 +348,9 @@ int DebayerCpu::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
 								  formats::ARGB8888,
 								  formats::BGR888,
 								  formats::XBGR8888,
-								  formats::ABGR8888 });
+								  formats::ABGR8888,
+								  formats::NV12,
+								  formats::NV21 });
 		return 0;
 	}
 
@@ -357,6 +361,22 @@ int DebayerCpu::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
 
 int DebayerCpu::getOutputConfig(PixelFormat outputFormat, DebayerOutputConfig &config)
 {
+	config.yuv420 = false;
+	config.swapCbCr = false;
+
+	if (outputFormat == formats::NV12 || outputFormat == formats::NV21) {
+		/*
+		 * The debayer itself produces RGB only; the Y and chroma planes
+		 * are generated from the RGB lines by yuvConvertLine().  The
+		 * layout is the packed one expected by the Android HAL: a Y
+		 * plane of stride * height bytes followed by interleaved chroma.
+		 */
+		config.bpp = 12;
+		config.yuv420 = true;
+		config.swapCbCr = outputFormat == formats::NV21;
+		return 0;
+	}
+
 	if (outputFormat == formats::RGB888 || outputFormat == formats::BGR888) {
 		config.bpp = 24;
 		return 0;
@@ -429,6 +449,8 @@ int DebayerCpu::setDebayerFunctions(PixelFormat inputFormat,
 		addAlphaByte = true;
 		[[fallthrough]];
 	case formats::RGB888:
+	case formats::NV12:
+	case formats::NV21:
 		break;
 	case formats::XBGR8888:
 	case formats::ABGR8888:
@@ -530,15 +552,32 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
 
 	const StreamConfiguration &outputCfg = outputCfgs[0];
 	SizeRange outSizeRange = sizes(inputCfg.pixelFormat, inputCfg.size);
+	if (getOutputConfig(outputCfg.pixelFormat, outputConfig_) != 0)
+		return -EINVAL;
 	std::tie(outputConfig_.stride, outputConfig_.frameSize) =
 		strideAndFrameSize(outputCfg.pixelFormat, outputCfg.size);
 
-	if (!outSizeRange.contains(outputCfg.size) || outputConfig_.stride != outputCfg.stride) {
+	if (!outSizeRange.contains(outputCfg.size) || outputConfig_.stride > outputCfg.stride) {
 		LOG(Debayer, Error)
 			<< "Invalid output size/stride: "
 			<< "\n  " << outputCfg.size << " (" << outSizeRange << ")"
 			<< "\n  " << outputCfg.stride << " (" << outputConfig_.stride << ")";
 		return -EINVAL;
+	}
+
+	/*
+	 * Output buffers may be allocated with a larger stride than the one
+	 * derived from the image width (e.g. gralloc padding on Android). In
+	 * that case use the stride of the output configuration instead.
+	 */
+	if (outputCfg.stride > outputConfig_.stride) {
+		outputConfig_.stride = outputCfg.stride;
+		outputConfig_.frameSize = outputConfig_.stride * outputCfg.size.height;
+		if (outputConfig_.yuv420)
+			outputConfig_.frameSize += outputConfig_.stride *
+						   ((outputCfg.size.height + 1) / 2);
+		LOG(Debayer, Debug) << "Using padded output stride "
+				    << outputConfig_.stride;
 	}
 
 	int ret = setDebayerFunctions(inputCfg.pixelFormat,
@@ -569,6 +608,11 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
 	if (enableInputMemcpy_) {
 		for (unsigned int i = 0; i <= inputConfig_.patternSize.height; i++)
 			lineBuffers_[i].resize(lineBufferLength_);
+	}
+
+	if (outputConfig_.yuv420) {
+		for (unsigned int i = 0; i < 2; i++)
+			yuvLines_[i].resize(window_.width * 3 + 64);
 	}
 
 	encounteredFrames_ = 0;
@@ -608,6 +652,19 @@ DebayerCpu::strideAndFrameSize(const PixelFormat &outputFormat, const Size &size
 
 	if (getOutputConfig(outputFormat, config) != 0)
 		return std::make_tuple(0, 0);
+
+	if (config.yuv420) {
+		/*
+		 * Match the layout PixelFormatInfo uses for NV12/NV21 (the
+		 * Android HAL derives its buffer offsets from it): one
+		 * interleaved chroma sample per 2x2 pixels, CbCr pairs never
+		 * split across a line, hence the even width.
+		 */
+		unsigned int stride = (size.width + 1) & ~1u;
+
+		return std::make_tuple(stride, stride * size.height +
+						       stride * ((size.height + 1) / 2));
+	}
 
 	/* round up to multiple of 8 for 64 bits alignment */
 	unsigned int stride = (size.width * config.bpp / 8 + 7) & ~7;
@@ -659,6 +716,76 @@ void DebayerCpu::memcpyNextLine(const uint8_t *linePointers[])
 	lineBufferIndex_ = (lineBufferIndex_ + 1) % (patternHeight + 1);
 }
 
+namespace {
+
+inline uint8_t yuvClamp(int value)
+{
+	return value < 0 ? 0 : value > 255 ? 255 : value;
+}
+
+} /* namespace */
+
+void DebayerCpu::debayerLine(debayerFn fn, uint8_t *dst, const uint8_t *src[],
+			     unsigned int y)
+{
+	if (!outputConfig_.yuv420) {
+		(this->*fn)(dst, src);
+		return;
+	}
+
+	/*
+	 * The debayer functions always write 3 bytes (B, G, R) per pixel; for
+	 * NV12/NV21 that line is converted to Y and, every second line, to a
+	 * row of interleaved chroma samples.
+	 */
+	uint8_t *line = yuvLines_[y & 1].data();
+	(this->*fn)(line, src);
+	yuvConvertLine(line, y);
+}
+
+void DebayerCpu::yuvConvertLine(const uint8_t *rgb, unsigned int y)
+{
+	const unsigned int width = window_.width;
+	const unsigned int stride = outputConfig_.stride;
+	uint8_t *yLine = yuvY_ + y * stride;
+
+	for (unsigned int x = 0; x < width; x++) {
+		const int b = rgb[3 * x + 0];
+		const int g = rgb[3 * x + 1];
+		const int r = rgb[3 * x + 2];
+
+		/* Full range BT.601 */
+		yLine[x] = yuvClamp((77 * r + 150 * g + 29 * b + 128) >> 8);
+	}
+
+	/* Chroma is shared by 2x2 pixels, combine with the previous line. */
+	if (!(y & 1))
+		return;
+
+	const uint8_t *prev = yuvLines_[0].data();
+	uint8_t *uvLine = yuvUV_ + (y / 2) * stride;
+
+	for (unsigned int x = 0; x < width; x += 2) {
+		const int b = (prev[3 * x + 0] + prev[3 * x + 3] +
+			       rgb[3 * x + 0] + rgb[3 * x + 3] + 2) / 4;
+		const int g = (prev[3 * x + 1] + prev[3 * x + 4] +
+			       rgb[3 * x + 1] + rgb[3 * x + 4] + 2) / 4;
+		const int r = (prev[3 * x + 2] + prev[3 * x + 5] +
+			       rgb[3 * x + 2] + rgb[3 * x + 5] + 2) / 4;
+
+		const uint8_t u = yuvClamp((-43 * r - 85 * g + 128 * b + 128) / 256 + 128);
+		const uint8_t v = yuvClamp((128 * r - 107 * g - 21 * b + 128) / 256 + 128);
+
+		if (outputConfig_.swapCbCr) {
+			uvLine[x] = v;
+			uvLine[x + 1] = u;
+		} else {
+			uvLine[x] = u;
+			uvLine[x + 1] = v;
+		}
+	}
+}
+
 void DebayerCpu::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
 {
 	unsigned int yEnd = window_.height;
@@ -689,31 +816,35 @@ void DebayerCpu::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
 		shiftLinePointers(linePointers, src);
 		memcpyNextLine(linePointers);
 		stats_->processLine0(frame, y, linePointers);
-		(this->*debayer0_)(dst, linePointers);
+		debayerLine(debayer0_, dst, linePointers, y);
 		src += inputConfig_.stride;
-		dst += outputConfig_.stride;
+		if (!outputConfig_.yuv420)
+			dst += outputConfig_.stride;
 
 		shiftLinePointers(linePointers, src);
 		memcpyNextLine(linePointers);
-		(this->*debayer1_)(dst, linePointers);
+		debayerLine(debayer1_, dst, linePointers, y + 1);
 		src += inputConfig_.stride;
-		dst += outputConfig_.stride;
+		if (!outputConfig_.yuv420)
+			dst += outputConfig_.stride;
 	}
 
 	if (window_.y == 0) {
 		shiftLinePointers(linePointers, src);
 		memcpyNextLine(linePointers);
 		stats_->processLine0(frame, yEnd, linePointers);
-		(this->*debayer0_)(dst, linePointers);
+		debayerLine(debayer0_, dst, linePointers, yEnd);
 		src += inputConfig_.stride;
-		dst += outputConfig_.stride;
+		if (!outputConfig_.yuv420)
+			dst += outputConfig_.stride;
 
 		shiftLinePointers(linePointers, src);
 		/* next line may point outside of src, use prev. */
 		linePointers[2] = linePointers[0];
-		(this->*debayer1_)(dst, linePointers);
+		debayerLine(debayer1_, dst, linePointers, yEnd + 1);
 		src += inputConfig_.stride;
-		dst += outputConfig_.stride;
+		if (!outputConfig_.yuv420)
+			dst += outputConfig_.stride;
 	}
 }
 
@@ -740,28 +871,32 @@ void DebayerCpu::process4(uint32_t frame, const uint8_t *src, uint8_t *dst)
 		shiftLinePointers(linePointers, src);
 		memcpyNextLine(linePointers);
 		stats_->processLine0(frame, y, linePointers);
-		(this->*debayer0_)(dst, linePointers);
+		debayerLine(debayer0_, dst, linePointers, y);
 		src += inputConfig_.stride;
-		dst += outputConfig_.stride;
+		if (!outputConfig_.yuv420)
+			dst += outputConfig_.stride;
 
 		shiftLinePointers(linePointers, src);
 		memcpyNextLine(linePointers);
-		(this->*debayer1_)(dst, linePointers);
+		debayerLine(debayer1_, dst, linePointers, y + 1);
 		src += inputConfig_.stride;
-		dst += outputConfig_.stride;
+		if (!outputConfig_.yuv420)
+			dst += outputConfig_.stride;
 
 		shiftLinePointers(linePointers, src);
 		memcpyNextLine(linePointers);
 		stats_->processLine2(frame, y, linePointers);
-		(this->*debayer2_)(dst, linePointers);
+		debayerLine(debayer2_, dst, linePointers, y + 2);
 		src += inputConfig_.stride;
-		dst += outputConfig_.stride;
+		if (!outputConfig_.yuv420)
+			dst += outputConfig_.stride;
 
 		shiftLinePointers(linePointers, src);
 		memcpyNextLine(linePointers);
-		(this->*debayer3_)(dst, linePointers);
+		debayerLine(debayer3_, dst, linePointers, y + 3);
 		src += inputConfig_.stride;
-		dst += outputConfig_.stride;
+		if (!outputConfig_.yuv420)
+			dst += outputConfig_.stride;
 	}
 }
 
@@ -830,12 +965,26 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 
 	stats_->startFrame(frame);
 
+	if (outputConfig_.yuv420) {
+		yuvY_ = out.planes()[0].data();
+		/*
+		 * The Android HAL exposes NV12/NV21 as two planes (tight Y
+		 * plane followed by the chroma plane), internally allocated
+		 * buffers are a single packed plane.
+		 */
+		if (out.planes().size() > 1)
+			yuvUV_ = out.planes()[1].data();
+		else
+			yuvUV_ = yuvY_ + outputConfig_.stride * window_.height;
+	}
+
 	if (inputConfig_.patternSize.height == 2)
 		process2(frame, in.planes()[0].data(), out.planes()[0].data());
 	else
 		process4(frame, in.planes()[0].data(), out.planes()[0].data());
 
-	metadata.planes()[0].bytesused = out.planes()[0].size();
+	for (unsigned int i = 0; i < metadata.planes().size(); i++)
+		metadata.planes()[i].bytesused = out.planes()[i].size();
 
 	dmaSyncers.clear();
 

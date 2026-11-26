@@ -171,6 +171,21 @@ int IPASoftSimple::init(const IPASettings &settings,
 		stats_ = static_cast<SwIspStats *>(mem);
 	}
 
+	/*
+	 * Android camera HAL requires FrameDurationLimits to be reported by
+	 * the pipeline; compute them from the sensor line/frame length limits
+	 * (in microseconds, assuming the minimum line length).
+	 */
+	uint64_t minFrameDuration = sensorInfo.minFrameLength *
+				    sensorInfo.minLineLength;
+	minFrameDuration = minFrameDuration * 1000000ULL / sensorInfo.pixelRate;
+	uint64_t maxFrameDuration = sensorInfo.maxFrameLength *
+				    sensorInfo.maxLineLength;
+	maxFrameDuration = maxFrameDuration * 1000000ULL / sensorInfo.pixelRate;
+	context_.ctrlMap[&controls::FrameDurationLimits] =
+		ControlInfo(static_cast<int64_t>(minFrameDuration),
+			    static_cast<int64_t>(maxFrameDuration));
+
 	ControlInfoMap::Map ctrlMap = context_.ctrlMap;
 	*ipaControls = ControlInfoMap(std::move(ctrlMap), controls::controls);
 

@@ -312,7 +312,16 @@ bool IPAManager::isSignatureValid([[maybe_unused]] IPAModule *ipa) const
 
 	return valid;
 #else
+#ifdef HAVE_ANDROID_OS
+	/*
+	 * Android builds ship neither a signed IPA module nor the isolated
+	 * proxy worker executable, so run the IPA in-process (thread
+	 * isolation).  The upstream AOSP libcamera fork has the same branch.
+	 */
+	return true;
+#else
 	return false;
+#endif
 #endif
 }
 

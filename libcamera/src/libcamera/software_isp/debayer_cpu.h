@@ -122,6 +122,8 @@ private:
 		unsigned int bpp; /* Memory used per pixel, not precision */
 		unsigned int stride;
 		unsigned int frameSize;
+		bool yuv420; /* NV12/NV21: Y plane followed by interleaved chroma */
+		bool swapCbCr; /* NV21 instead of NV12 */
 	};
 
 	int getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config);
@@ -133,6 +135,9 @@ private:
 	void setupInputMemcpy(const uint8_t *linePointers[]);
 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
 	void memcpyNextLine(const uint8_t *linePointers[]);
+	void debayerLine(debayerFn fn, uint8_t *dst, const uint8_t *src[],
+			 unsigned int y);
+	void yuvConvertLine(const uint8_t *rgb, unsigned int y);
 	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
 
@@ -155,6 +160,10 @@ private:
 	DebayerOutputConfig outputConfig_;
 	std::unique_ptr<SwStatsCpu> stats_;
 	std::vector<uint8_t> lineBuffers_[kMaxLineBuffers];
+	/* RGB output lines of the last two output rows, used for the NV12/NV21 chroma */
+	std::vector<uint8_t> yuvLines_[2];
+	uint8_t *yuvY_; /* Y plane base address of the frame being processed */
+	uint8_t *yuvUV_; /* Interleaved chroma plane base address */
 	unsigned int lineBufferLength_;
 	unsigned int lineBufferPadding_;
 	unsigned int lineBufferIndex_;

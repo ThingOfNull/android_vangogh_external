@@ -205,6 +205,7 @@ public:
 	void clear();
 
 	SimpleFrameInfo *find(uint32_t frame);
+	std::vector<Request *> pendingRequests() const;
 
 private:
 	std::map<uint32_t, SimpleFrameInfo> frameInfo_;
@@ -233,6 +234,17 @@ SimpleFrameInfo *SimpleFrames::find(uint32_t frame)
 	if (info == frameInfo_.end())
 		return nullptr;
 	return &info->second;
+}
+
+std::vector<Request *> SimpleFrames::pendingRequests() const
+{
+	std::vector<Request *> requests;
+	requests.reserve(frameInfo_.size());
+
+	for (const auto &[frame, info] : frameInfo_)
+		requests.push_back(info.request);
+
+	return requests;
 }
 
 struct SimplePipelineInfo {
@@ -282,6 +294,7 @@ public:
 			 V4L2Subdevice::Whence whence,
 			 Transform transform = Transform::Identity);
 	void imageBufferReady(FrameBuffer *buffer);
+	void cancelRequest(Request *request);
 	void clearIncompleteRequests();
 
 	unsigned int streamIndex(const Stream *stream) const
@@ -885,8 +898,7 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 
 		/*
 		 * The converter or Software ISP is in use. Requeue the internal
-		 * buffer for capture (unless the stream is being stopped), and
-		 * complete the request with all the user-facing buffers.
+		 * buffer for capture (unless the stream is being stopped).
 		 */
 		if (buffer->metadata().status != FrameMetadata::FrameCancelled)
 			video_->queueBuffer(buffer);
@@ -894,13 +906,14 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 		if (conversionQueue_.empty())
 			return;
 
-		const RequestOutputs &outputs = conversionQueue_.front();
-		for (auto &[stream, buf] : outputs.outputs)
-			pipe->completeBuffer(outputs.request, buf);
-		SimpleFrameInfo *info = frameInfo_.find(outputs.request->sequence());
-		if (info)
-			info->metadataRequired = false;
-		tryCompleteRequest(outputs.request);
+		/*
+		 * Capture has failed or has been cancelled, so the converter will
+		 * never process this request and the user-facing buffers will
+		 * never be filled. Cancel the request instead of completing it:
+		 * a successful completion requires result metadata, including
+		 * the sensor timestamp, that will never be available.
+		 */
+		cancelRequest(conversionQueue_.front().request);
 		conversionQueue_.pop();
 
 		return;
@@ -961,12 +974,32 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 	tryCompleteRequest(request);
 }
 
+void SimpleCameraData::cancelRequest(Request *request)
+{
+	frameInfo_.destroy(request->sequence());
+	pipe()->cancelRequest(request);
+}
+
 void SimpleCameraData::clearIncompleteRequests()
 {
 	while (!conversionQueue_.empty()) {
-		pipe()->cancelRequest(conversionQueue_.front().request);
+		cancelRequest(conversionQueue_.front().request);
 		conversionQueue_.pop();
 	}
+
+	/*
+	 * Requests that have been handed to the converter or the software ISP
+	 * are tracked in frameInfo_ until their metadata is available. Capture
+	 * has stopped, so the metadata will never arrive and the requests would
+	 * otherwise stay pending forever, preventing the camera from stopping.
+	 * Cancel them to signal their completion.
+	 */
+	for (Request *request : frameInfo_.pendingRequests()) {
+		if (request->status() == Request::RequestPending)
+			cancelRequest(request);
+	}
+
+	frameInfo_.clear();
 }
 
 void SimpleCameraData::tryCompleteRequest(Request *request)
@@ -1292,6 +1325,8 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 
 		/* Set the stride and frameSize. */
 		if (needConversion_) {
+			const unsigned int requestedStride = cfg.stride;
+
 			std::tie(cfg.stride, cfg.frameSize) =
 				data_->converter_
 					? data_->converter_->strideAndFrameSize(cfg.pixelFormat,
@@ -1300,6 +1335,28 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 									    cfg.size);
 			if (cfg.stride == 0)
 				return Invalid;
+
+			/*
+			 * Buffers may be allocated with a larger line stride than
+			 * the tight one derived from the pixel format and size,
+			 * for instance to satisfy the row alignment of the Android
+			 * gralloc allocator. Honour the caller-provided stride in
+			 * that case so that producers write frames with the
+			 * layout the buffers actually use, and recompute the
+			 * frame size accordingly.
+			 */
+			if (requestedStride > cfg.stride) {
+				const PixelFormatInfo &info =
+					PixelFormatInfo::info(cfg.pixelFormat);
+
+				cfg.stride = requestedStride;
+				cfg.frameSize = 0;
+				for (unsigned int plane = 0; plane < info.numPlanes();
+				     plane++)
+					cfg.frameSize +=
+						info.planeSize(cfg.size.height, plane,
+							       cfg.stride);
+			}
 		} else {
 			V4L2DeviceFormat format;
 			format.fourcc = data_->video_->toV4L2PixelFormat(cfg.pixelFormat);
@@ -1607,7 +1664,6 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 
 	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
 
-	data->frameInfo_.clear();
 	data->clearIncompleteRequests();
 	data->conversionBuffers_.clear();
 
