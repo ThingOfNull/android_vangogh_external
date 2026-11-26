@@ -8,9 +8,11 @@
 #include "camera_device.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <fstream>
 #include <set>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -38,6 +40,55 @@ using namespace libcamera;
 LOG_DECLARE_CATEGORY(HAL)
 
 namespace {
+
+/*
+ * Check that a buffer handle delivered by the camera service is fully
+ * populated. The camera service caches the handles it receives from the
+ * framework process and hands the HAL a pointer to that cache slot, so the
+ * contents can be stale or cleared if the slot has been released.
+ */
+bool bufferHandleIsValid(buffer_handle_t handle)
+{
+	if (!handle || handle->version != static_cast<int>(sizeof(native_handle_t)))
+		return false;
+
+	if (handle->numFds < 1 || handle->numFds > 1024)
+		return false;
+
+	if (handle->numInts < 0 || handle->numInts > 4096)
+		return false;
+
+	for (int i = 0; i < handle->numFds; ++i) {
+		struct stat stat = {};
+
+		if (handle->data[i] < 0 || fstat(handle->data[i], &stat) < 0)
+			return false;
+	}
+
+	return true;
+}
+
+/* Compare two buffer handles by the identity of their backing dmabuf. */
+bool isSameBuffer(buffer_handle_t handle, buffer_handle_t other)
+{
+	if (!handle || !other || handle->numFds < 1 || other->numFds < 1)
+		return false;
+
+	struct stat stat = {};
+	struct stat otherStat = {};
+
+	if (fstat(handle->data[0], &stat) < 0 ||
+	    fstat(other->data[0], &otherStat) < 0)
+		return false;
+
+	return stat.st_dev == otherStat.st_dev && stat.st_ino == otherStat.st_ino;
+}
+
+void deleteBufferHandle(const native_handle_t *handle)
+{
+	native_handle_close(const_cast<native_handle_t *>(handle));
+	native_handle_delete(const_cast<native_handle_t *>(handle));
+}
 
 /*
  * \struct Camera3StreamConfig
@@ -429,6 +480,11 @@ void CameraDevice::flush()
 
 	MutexLocker stateLock(stateMutex_);
 	state_ = State::Stopped;
+
+	{
+		MutexLocker bufferLock(bufferHandlesMutex_);
+		bufferHandles_.clear();
+	}
 }
 
 void CameraDevice::stop()
@@ -443,6 +499,11 @@ void CameraDevice::stop()
 	}
 
 	streams_.clear();
+
+	{
+		MutexLocker bufferLock(bufferHandlesMutex_);
+		bufferHandles_.clear();
+	}
 
 	state_ = State::Stopped;
 }
@@ -567,10 +628,13 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 		PixelFormat format = capabilities_.toPixelFormat(stream->format);
 
 		LOG(HAL, Info) << "Stream #" << i
+			       << " ptr=" << static_cast<const void *>(stream)
 			       << ", direction: " << directionToString(stream->stream_type)
 			       << ", width: " << stream->width
 			       << ", height: " << stream->height
 			       << ", format: " << utils::hex(stream->format)
+			       << ", usage: " << utils::hex(stream->usage)
+			       << ", maxBuffers: " << stream->max_buffers
 			       << ", rotation: " << rotationToString(stream->rotation)
 #if defined(OS_CHROMEOS)
 			       << ", crop_rotate_scale_degrees: "
@@ -675,27 +739,86 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 		}
 
 		/*
-		 * Without a compatible match for JPEG encoding we must
+		 * Without a compatible match for JPEG encoding we normally
 		 * introduce a new stream to satisfy the request requirements.
+		 * Some pipeline handlers (e.g. those using the software ISP)
+		 * support a single output stream only, so probe whether the
+		 * additional stream can be validated. If not, encode the JPEG
+		 * from the largest existing stream that doesn't exceed the
+		 * JPEG size. The encoder produces an image at the source size,
+		 * and a source larger than the JPEG could overflow the JPEG
+		 * buffer.
 		 */
 		if (index < 0) {
-			/*
-			 * \todo The pixelFormat should be a 'best-fit' choice
-			 * and may require a validation cycle. This is not yet
-			 * handled, and should be considered as part of any
-			 * stream configuration reworks.
-			 */
-			Camera3StreamConfig streamConfig;
-			streamConfig.config.size.width = jpegStream->width;
-			streamConfig.config.size.height = jpegStream->height;
-			streamConfig.config.pixelFormat = formats::NV12;
-			streamConfigs.push_back(std::move(streamConfig));
+			bool useInternalStream = true;
 
-			LOG(HAL, Info) << "Adding " << streamConfig.config.toString()
-				       << " for MJPEG support";
+			std::unique_ptr<CameraConfiguration> probe =
+				camera_->generateConfiguration();
+			if (probe) {
+				for (const Camera3StreamConfig &cfg : streamConfigs)
+					probe->addConfiguration(cfg.config);
 
-			type = CameraStream::Type::Internal;
-			index = streamConfigs.size() - 1;
+				StreamConfiguration internalCfg;
+				internalCfg.size.width = jpegStream->width;
+				internalCfg.size.height = jpegStream->height;
+				internalCfg.pixelFormat = formats::NV12;
+				probe->addConfiguration(internalCfg);
+
+				useInternalStream =
+					probe->validate() == CameraConfiguration::Valid;
+			}
+
+			if (useInternalStream) {
+				/*
+				 * \todo The pixelFormat should be a 'best-fit' choice
+				 * and may require a validation cycle. This is not yet
+				 * handled, and should be considered as part of any
+				 * stream configuration reworks.
+				 */
+				Camera3StreamConfig streamConfig;
+				streamConfig.config.size.width = jpegStream->width;
+				streamConfig.config.size.height = jpegStream->height;
+				streamConfig.config.pixelFormat = formats::NV12;
+				streamConfigs.push_back(std::move(streamConfig));
+
+				LOG(HAL, Info) << "Adding " << streamConfig.config.toString()
+					       << " for MJPEG support";
+
+				type = CameraStream::Type::Internal;
+				index = streamConfigs.size() - 1;
+			} else {
+				const uint64_t jpegArea =
+					static_cast<uint64_t>(jpegStream->width) *
+					jpegStream->height;
+				uint64_t bestArea = 0;
+
+				for (size_t i = 0; i < streamConfigs.size(); ++i) {
+					const Size &size = streamConfigs[i].config.size;
+					const uint64_t area =
+						static_cast<uint64_t>(size.width) * size.height;
+
+					if (area > jpegArea || area <= bestArea)
+						continue;
+
+					bestArea = area;
+					index = i;
+				}
+
+				if (bestArea == 0) {
+					LOG(HAL, Error)
+						<< "No stream can provide the JPEG image";
+					return -EINVAL;
+				}
+
+				LOG(HAL, Info)
+					<< "Android JPEG stream mapped to libcamera stream "
+					<< index << " for MJPEG support";
+
+				type = CameraStream::Type::Mapped;
+				camera3_stream_t *stream =
+					streamConfigs[index].streams[0].stream;
+				stream->usage |= GRALLOC_USAGE_SW_READ_OFTEN;
+			}
 		}
 
 		/* The JPEG stream will be produced by software. */
@@ -731,16 +854,61 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 	switch (config->validate()) {
 	case CameraConfiguration::Valid:
 		break;
-	case CameraConfiguration::Adjusted:
+	case CameraConfiguration::Adjusted: {
+		/*
+		 * Adjustments that leave the stream sizes and formats untouched
+		 * (for instance buffer counts or default colour spaces) are
+		 * internal to libcamera and compatible with the Android streams.
+		 * Any other change would alter what the framework has requested.
+		 */
+		bool compatible = config->size() == streamConfigs.size();
+
+		for (unsigned int i = 0; compatible && i < streamConfigs.size(); ++i) {
+			const StreamConfiguration &cfg = (*config)[i];
+			const StreamConfiguration &requested = streamConfigs[i].config;
+
+			compatible = cfg.size == requested.size &&
+				     cfg.pixelFormat == requested.pixelFormat;
+		}
+
+		if (compatible) {
+			LOG(HAL, Info)
+				<< "Camera configuration adjusted internally";
+
+			break;
+		}
+
 		LOG(HAL, Info) << "Camera configuration adjusted";
 
 		for (const StreamConfiguration &cfg : *config)
 			LOG(HAL, Info) << " - " << cfg.toString();
 
 		return -EINVAL;
+	}
 	case CameraConfiguration::Invalid:
 		LOG(HAL, Info) << "Camera configuration invalid";
 		return -EINVAL;
+	}
+
+	/*
+	 * The buffers for Direct streams are allocated by the Android gralloc
+	 * allocator, which may pad the rows of YUV buffers. The cros_gralloc
+	 * (minigbm) allocator in use on this platform aligns NV12 strides to
+	 * 128 pixels, so match that stride here, before the configuration is
+	 * applied, to have the software ISP produce frames with the layout the
+	 * framework's buffers actually use.
+	 */
+	for (unsigned int i = 0; i < config->size() && i < streamConfigs.size(); ++i) {
+		StreamConfiguration &cfg = (*config)[i];
+
+		if (cfg.pixelFormat != formats::NV12 ||
+		    streamConfigs[i].streams[0].type != CameraStream::Type::Direct)
+			continue;
+
+		const unsigned int stride = utils::alignUp(cfg.size.width, 128);
+		LOG(HAL, Info) << "Using buffer stride " << stride << " for "
+			       << cfg.toString();
+		cfg.stride = stride;
 	}
 
 	/*
@@ -771,13 +939,68 @@ int CameraDevice::configureStreams(camera3_stream_configuration_t *stream_list)
 	return 0;
 }
 
+std::shared_ptr<const native_handle_t>
+CameraDevice::acquireBufferHandle(buffer_handle_t slot)
+{
+	if (!slot)
+		return nullptr;
+
+	{
+		MutexLocker lock(bufferHandlesMutex_);
+
+		auto it = bufferHandles_.find(slot);
+		if (it != bufferHandles_.end() &&
+		    isSameBuffer(it->second.get(), slot))
+			return it->second;
+	}
+
+	/*
+	 * The camera service hands the HAL pointers to its own cache of the
+	 * buffer handles received from the framework process, and the mapper
+	 * used on this platform doesn't import (retain) them. The slot is
+	 * therefore backed by memory that lives only as long as the camera
+	 * service cache entry, which is not guaranteed to cover the whole
+	 * request lifetime. Duplicate the handle, including its dmabuf file
+	 * descriptors, and use the HAL-owned copy for the request.
+	 */
+	if (!bufferHandleIsValid(slot)) {
+		LOG(HAL, Error) << "Invalid buffer handle from camera service: "
+				<< static_cast<const void *>(slot)
+				<< " version=" << slot->version
+				<< " numFds=" << slot->numFds
+				<< " numInts=" << slot->numInts;
+		return nullptr;
+	}
+
+	native_handle_t *clone = native_handle_clone(slot);
+	if (!clone) {
+		LOG(HAL, Error) << "Failed to clone buffer handle: "
+				<< strerror(errno);
+		return nullptr;
+	}
+
+	std::shared_ptr<const native_handle_t> handle(clone, deleteBufferHandle);
+
+	LOG(HAL, Debug) << "Cloned buffer handle: slot="
+			<< static_cast<const void *>(slot)
+			<< " handle=" << static_cast<const void *>(clone)
+			<< " numFds=" << clone->numFds
+			<< " numInts=" << clone->numInts
+			<< " fd0=" << (clone->numFds > 0 ? clone->data[0] : -1);
+
+	MutexLocker lock(bufferHandlesMutex_);
+	bufferHandles_[slot] = handle;
+
+	return handle;
+}
+
 std::unique_ptr<HALFrameBuffer>
 CameraDevice::createFrameBuffer(const buffer_handle_t camera3buffer,
 				PixelFormat pixelFormat, const Size &size)
 {
 	CameraBuffer buf(camera3buffer, pixelFormat, size, PROT_READ);
 	if (!buf.isValid()) {
-		LOG(HAL, Fatal) << "Failed to create CameraBuffer";
+		LOG(HAL, Error) << "Failed to create CameraBuffer";
 		return nullptr;
 	}
 
@@ -935,6 +1158,46 @@ bool CameraDevice::isValidRequest(camera3_capture_request_t *camera3Request) con
 	return true;
 }
 
+static void logBufferHandleDiag(const char *where, uint32_t frameNumber,
+				int index, buffer_handle_t handle)
+{
+	struct stat st = {};
+	int fd = handle && handle->numFds > 0 ? handle->data[0] : -1;
+	int ret = fd >= 0 ? fstat(fd, &st) : -1;
+	int err = errno;
+
+	LOG(HAL, Debug) << where << ": frame=" << frameNumber
+			<< " idx=" << index
+			<< " handle=" << static_cast<const void *>(handle)
+			<< " version=" << (handle ? handle->version : -1)
+			<< " numFds=" << (handle ? handle->numFds : -1)
+			<< " numInts=" << (handle ? handle->numInts : -1)
+			<< " fd0=" << fd
+			<< " fstat=" << ret
+			<< " errno=" << (ret < 0 ? err : 0);
+
+	if (!handle)
+		return;
+
+	for (int i = 0; i < handle->numFds; ++i) {
+		char path[64];
+		char target[192] = {};
+		struct stat stat = {};
+
+		snprintf(path, sizeof(path), "/proc/self/fd/%d", handle->data[i]);
+		ssize_t len = readlink(path, target, sizeof(target) - 1);
+		if (len < 0)
+			target[0] = '\0';
+		if (fstat(handle->data[i], &stat) < 0)
+			stat.st_dev = stat.st_ino = 0;
+
+		LOG(HAL, Debug) << "fd[" << i << "]=" << handle->data[i]
+				<< " -> " << target
+				<< " dev=" << stat.st_dev
+				<< " ino=" << stat.st_ino;
+	}
+}
+
 int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Request)
 {
 	if (!isValidRequest(camera3Request))
@@ -947,6 +1210,29 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
 	 */
 	auto descriptor = std::make_unique<Camera3RequestDescriptor>(camera_.get(),
 								     camera3Request);
+
+	for (uint32_t i = 0; i < camera3Request->num_output_buffers; i++) {
+		const camera3_stream_buffer_t &buf = camera3Request->output_buffers[i];
+		buffer_handle_t h = buf.buffer ? *buf.buffer : nullptr;
+		logBufferHandleDiag("req-in", camera3Request->frame_number, i, h);
+
+		const camera3_stream_t *s = buf.stream;
+		LOG(HAL, Debug) << "req-in stream: idx=" << i
+				<< " stream=" << static_cast<const void *>(s)
+				<< " type=" << (s ? s->stream_type : -1)
+				<< " format=" << (s ? static_cast<int>(s->format) : -1)
+				<< " size=" << (s ? s->width : 0) << "x"
+				<< (s ? s->height : 0)
+				<< " slot=" << static_cast<const void *>(buf.buffer)
+				<< " acqFence=" << buf.acquire_fence;
+
+		if (h) {
+			std::stringstream data;
+			for (int j = 0; j < h->numFds + h->numInts; ++j)
+				data << h->data[j] << " ";
+			LOG(HAL, Debug) << "req-in data: [" << data.str() << "]";
+		}
+	}
 
 	/*
 	 * \todo The Android request model is incremental, settings passed in
@@ -988,6 +1274,17 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
 		FrameBuffer *frameBuffer = nullptr;
 		UniqueFD acquireFence;
 
+		/*
+		 * Take ownership of the handle for the whole request lifetime.
+		 * The handle referenced by camera3Buffer is owned by the camera
+		 * service and can be released before the request completes.
+		 */
+		buffer.ownedBuffer = acquireBufferHandle(*buffer.camera3Buffer);
+		if (!buffer.ownedBuffer) {
+			LOG(HAL, Error) << "Failed to acquire buffer handle";
+			return -EINVAL;
+		}
+
 		MutexLocker lock(descriptor->streamsProcessMutex_);
 
 		switch (cameraStream->type()) {
@@ -1003,7 +1300,7 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
 			 * lifetime management only.
 			 */
 			buffer.frameBuffer =
-				createFrameBuffer(*buffer.camera3Buffer,
+				createFrameBuffer(buffer.ownedBuffer.get(),
 						  cameraStream->configuration().pixelFormat,
 						  cameraStream->configuration().size);
 			frameBuffer = buffer.frameBuffer.get();
@@ -1313,6 +1610,10 @@ void CameraDevice::sendCaptureResults()
 
 			if (buffer.status == Camera3RequestDescriptor::Status::Success)
 				status = CAMERA3_BUFFER_STATUS_OK;
+
+			logBufferHandleDiag("res-out", descriptor->frameNumber_,
+					    resultBuffers.size(),
+					    buffer.ownedBuffer.get());
 
 			/*
 			 * Pass the buffer fence back to the camera framework as

@@ -36,17 +36,22 @@ PostProcessorJpeg::PostProcessorJpeg(CameraDevice *const device)
 int PostProcessorJpeg::configure(const StreamConfiguration &inCfg,
 				 const StreamConfiguration &outCfg)
 {
-	if (inCfg.size != outCfg.size) {
-		LOG(JPEG, Error) << "Mismatch of input and output stream sizes";
-		return -EINVAL;
-	}
-
 	if (outCfg.pixelFormat != formats::MJPEG) {
 		LOG(JPEG, Error) << "Output stream pixel format is not JPEG";
 		return -EINVAL;
 	}
 
-	streamSize_ = outCfg.size;
+	/*
+	 * The encoder produces an image at the input size. Pipelines that can
+	 * only provide a single output stream (such as the software ISP) encode
+	 * the JPEG from a source stream of a different size, in which case the
+	 * resulting JPEG carries the source dimensions.
+	 */
+	if (inCfg.size != outCfg.size)
+		LOG(JPEG, Debug) << "Encoding " << inCfg.size << " as a "
+				 << outCfg.size << " JPEG stream";
+
+	streamSize_ = inCfg.size;
 
 	thumbnailer_.configure(inCfg.size, inCfg.pixelFormat);
 
@@ -208,6 +213,13 @@ void PostProcessorJpeg::process(Camera3RequestDescriptor::StreamBuffer *streamBu
 		processComplete.emit(streamBuffer, PostProcessor::Status::Error);
 		return;
 	}
+
+	LOG(JPEG, Debug) << "Encoded " << jpeg_size << " bytes, blob buffer size "
+			 << destination->jpegBufferSize(cameraDevice_->maxJpegBufferSize())
+			 << ", plane size " << destination->size(0)
+			 << ", trailer offset "
+			 << destination->jpegBufferSize(cameraDevice_->maxJpegBufferSize())
+				    - sizeof(struct camera3_jpeg_blob);
 
 	/* Fill in the JPEG blob header. */
 	uint8_t *resultPtr = destination->plane(0).data()

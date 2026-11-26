@@ -747,6 +747,8 @@ int CameraCapabilities::initializeStreamConfigurations()
 		 * encoder giving the maximum frame size required.
 		 */
 		maxJpegBufferSize_ = maxJpegSize.width * maxJpegSize.height * 1.5;
+		LOG(HAL, Debug) << "JPEG max size " << maxJpegSize
+				<< ", max buffer size " << maxJpegBufferSize_;
 	}
 
 	LOG(HAL, Debug) << "Collected stream configuration map: ";

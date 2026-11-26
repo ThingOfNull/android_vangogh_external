@@ -134,11 +134,21 @@ void EncoderLibJpeg::compressNV(const std::vector<Span<uint8_t>> &planes)
 	 *
 	 * Possible hints at:
 	 * https://sourceforge.net/p/libjpeg/mailman/message/30815123/
+	 *
+	 * The source buffer may be allocated with a stride larger than the one
+	 * derived from the image width (the HAL pads Direct streams to
+	 * alignUp(width, 128) and the software ISP debayer writes internal
+	 * buffers at that padded stride, which the HAL mirrors by aligning the
+	 * allocation size). Derive the real stride from the plane sizes so the
+	 * Y and chroma samples are read from the offsets they were written to.
 	 */
-	unsigned int y_stride = pixelFormatInfo_->stride(compress_.image_width, 0);
-	unsigned int c_stride = pixelFormatInfo_->stride(compress_.image_width, 1);
+	const unsigned int tightCStride =
+		pixelFormatInfo_->stride(compress_.image_width, 1);
+	unsigned int y_stride = planes[0].size() / compress_.image_height;
+	unsigned int c_stride = planes[1].size() /
+				((compress_.image_height + 1) / 2);
 
-	unsigned int horzSubSample = 2 * compress_.image_width / c_stride;
+	unsigned int horzSubSample = 2 * compress_.image_width / tightCStride;
 	unsigned int vertSubSample = pixelFormatInfo_->planes[1].verticalSubSampling;
 
 	unsigned int c_inc = horzSubSample == 1 ? 2 : 0;

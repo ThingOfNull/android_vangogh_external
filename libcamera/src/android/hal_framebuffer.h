@@ -18,6 +18,7 @@ public:
 		       buffer_handle_t handle);
 	HALFrameBuffer(const std::vector<Plane> &planes,
 		       buffer_handle_t handle);
+	~HALFrameBuffer();
 
 	buffer_handle_t handle() const { return handle_; }
 

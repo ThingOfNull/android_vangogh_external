@@ -184,12 +184,22 @@ int CameraStream::process(Camera3RequestDescriptor::StreamBuffer *streamBuffer)
 
 	const StreamConfiguration &output = configuration();
 	streamBuffer->dstBuffer = std::make_unique<CameraBuffer>(
-		*streamBuffer->camera3Buffer, output.pixelFormat, output.size,
+		streamBuffer->ownedBuffer.get(), output.pixelFormat, output.size,
 		PROT_READ | PROT_WRITE);
 	if (!streamBuffer->dstBuffer->isValid()) {
 		LOG(HAL, Error) << "Failed to create destination buffer";
 		return -EINVAL;
 	}
+
+	LOG(HAL, Debug) << "Stream " << utils::hex(camera3Stream_->format) << " "
+			<< camera3Stream_->width << "x" << camera3Stream_->height
+			<< " data_space "
+			<< utils::hex(static_cast<unsigned int>(camera3Stream_->data_space))
+			<< ": dst planes " << streamBuffer->dstBuffer->numPlanes()
+			<< ", size " << streamBuffer->dstBuffer->size(0)
+			<< ", stride " << streamBuffer->dstBuffer->stride(0)
+			<< ", jpeg buffer size "
+			<< streamBuffer->dstBuffer->jpegBufferSize(cameraDevice_->maxJpegBufferSize());
 
 	worker_->queueRequest(streamBuffer);
 

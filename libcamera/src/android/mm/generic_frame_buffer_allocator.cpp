@@ -2,21 +2,20 @@
 /*
  * Copyright (C) 2021, Google Inc.
  *
- * Allocate FrameBuffer using gralloc API
+ * Allocate FrameBuffer using a dma-buf heap
  */
 
-#include <dlfcn.h>
 #include <memory>
 #include <vector>
 
 #include <libcamera/base/log.h>
 #include <libcamera/base/shared_fd.h>
+#include <libcamera/base/unique_fd.h>
 
+#include "libcamera/internal/dma_buf_allocator.h"
 #include "libcamera/internal/formats.h"
-#include "libcamera/internal/framebuffer.h"
 
 #include <hardware/camera3.h>
-#include <hardware/gralloc.h>
 #include <hardware/hardware.h>
 
 #include "../camera_device.h"
@@ -27,124 +26,90 @@ using namespace libcamera;
 
 LOG_DECLARE_CATEGORY(HAL)
 
-namespace {
-class GenericFrameBufferData : public FrameBuffer::Private
-{
-	LIBCAMERA_DECLARE_PUBLIC(FrameBuffer)
-
-public:
-	GenericFrameBufferData(struct alloc_device_t *allocDevice,
-			       buffer_handle_t handle,
-			       Span<const FrameBuffer::Plane> planes)
-		: FrameBuffer::Private(planes), allocDevice_(allocDevice),
-		  handle_(handle)
-	{
-		ASSERT(allocDevice_);
-		ASSERT(handle_);
-	}
-
-	~GenericFrameBufferData() override
-	{
-		/*
-		 * allocDevice_ is used to destroy handle_. allocDevice_ is
-		 * owned by PlatformFrameBufferAllocator::Private.
-		 * GenericFrameBufferData must be destroyed before it is
-		 * destroyed.
-		 *
-		 * \todo Consider managing alloc_device_t with std::shared_ptr
-		 * if this is difficult to maintain.
-		 *
-		 * \todo Thread safety against alloc_device_t is not documented.
-		 * Is it no problem to call alloc/free in parallel?
-		 */
-		allocDevice_->free(allocDevice_, handle_);
-	}
-
-private:
-	struct alloc_device_t *allocDevice_;
-	const buffer_handle_t handle_;
-};
-} /* namespace */
+/*
+ * The legacy gralloc0 alloc_device_t API is not usable on this platform (only
+ * a gralloc4 module is present and gralloc_open() with GPU0 fails with
+ * -EINVAL), so internal frames are allocated from the kernel dma-buf system
+ * heap instead. The buffers are contiguous and share a single dmabuf across all
+ * planes, which is the layout the software ISP and post processors expect.
+ */
 
 class PlatformFrameBufferAllocator::Private : public Extensible::Private
 {
 	LIBCAMERA_DECLARE_PUBLIC(PlatformFrameBufferAllocator)
 
 public:
-	Private(CameraDevice *const cameraDevice)
-		: cameraDevice_(cameraDevice),
-		  hardwareModule_(nullptr),
-		  allocDevice_(nullptr)
+	Private([[maybe_unused]] CameraDevice *const cameraDevice)
+		: cameraDevice_(cameraDevice)
 	{
-		hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &hardwareModule_);
-		ASSERT(hardwareModule_);
 	}
-
-	~Private() override;
 
 	std::unique_ptr<HALFrameBuffer>
 	allocate(int halPixelFormat, const libcamera::Size &size, uint32_t usage);
 
 private:
 	const CameraDevice *const cameraDevice_;
-	const struct hw_module_t *hardwareModule_;
-	struct alloc_device_t *allocDevice_;
 };
-
-PlatformFrameBufferAllocator::Private::~Private()
-{
-	if (allocDevice_)
-		gralloc_close(allocDevice_);
-	dlclose(hardwareModule_->dso);
-}
 
 std::unique_ptr<HALFrameBuffer>
 PlatformFrameBufferAllocator::Private::allocate(int halPixelFormat,
 						const libcamera::Size &size,
-						uint32_t usage)
+						[[maybe_unused]] uint32_t usage)
 {
-	if (!allocDevice_) {
-		int ret = gralloc_open(hardwareModule_, &allocDevice_);
-		if (ret) {
-			LOG(HAL, Fatal) << "gralloc_open() failed: " << ret;
-			return nullptr;
-		}
-	}
-
-	int stride = 0;
-	buffer_handle_t handle = nullptr;
-	int ret = allocDevice_->alloc(allocDevice_, size.width, size.height,
-				      halPixelFormat, usage, &handle, &stride);
-	if (ret) {
-		LOG(HAL, Error) << "failed buffer allocation: " << ret;
-		return nullptr;
-	}
-	if (!handle) {
-		LOG(HAL, Fatal) << "invalid buffer_handle_t";
-		return nullptr;
-	}
-
-	/* This code assumes the planes are mapped consecutively. */
 	const libcamera::PixelFormat pixelFormat =
 		cameraDevice_->capabilities()->toPixelFormat(halPixelFormat);
-	const auto &info = PixelFormatInfo::info(pixelFormat);
-	std::vector<FrameBuffer::Plane> planes(info.numPlanes());
+	const PixelFormatInfo &info = PixelFormatInfo::info(pixelFormat);
+	const unsigned int numPlanes = info.numPlanes();
 
-	SharedFD fd{ handle->data[0] };
-	size_t offset = 0;
-	for (auto [i, plane] : utils::enumerate(planes)) {
-		const size_t planeSize = info.planeSize(size.height, i, stride);
-
-		plane.fd = fd;
-		plane.offset = offset;
-		plane.length = planeSize;
-		offset += planeSize;
+	if (numPlanes == 0) {
+		LOG(HAL, Error) << "Invalid pixel format " << pixelFormat;
+		return nullptr;
 	}
 
-	return std::make_unique<HALFrameBuffer>(
-		std::make_unique<GenericFrameBufferData>(
-			allocDevice_, handle, planes),
-		handle);
+	/*
+	 * Compute the plane layout of a single contiguous buffer. The stride is
+	 * aligned to 128 pixels to match the Direct streams, whose gralloc
+	 * buffers the HAL pads to alignUp(width, 128) and which the software ISP
+	 * debayer writes to at that padded stride. Internal (Mapped) streams such
+	 * as the JPEG capture can share the same libcamera stream as the Direct
+	 * preview, so the debayer writes them at the padded stride too; sizing the
+	 * buffer identically prevents the debayer from writing out of bounds.
+	 */
+	std::vector<FrameBuffer::Plane> planes(numPlanes);
+	size_t totalSize = 0;
+	for (unsigned int i = 0; i < numPlanes; ++i) {
+		const unsigned int stride = info.stride(size.width, i, 128);
+		const size_t planeSize = info.planeSize(size.height, i, stride);
+
+		planes[i].offset = totalSize;
+		planes[i].length = planeSize;
+		totalSize += planeSize;
+	}
+
+	DmaBufAllocator allocator(DmaBufAllocator::DmaBufAllocatorFlag::SystemHeap);
+	if (!allocator.isValid()) {
+		LOG(HAL, Error) << "Failed to open the dma-buf system heap";
+		return nullptr;
+	}
+
+	UniqueFD dmabuf = allocator.alloc("libcamera-internal", totalSize);
+	if (!dmabuf.isValid()) {
+		LOG(HAL, Error) << "Failed to allocate " << totalSize
+				<< " bytes from the dma-buf heap";
+		return nullptr;
+	}
+
+	/* Share the single dmabuf across all planes; each Plane owns a reference. */
+	SharedFD fd{ std::move(dmabuf) };
+	if (!fd.isValid()) {
+		LOG(HAL, Error) << "Failed to reference the dma-buf";
+		return nullptr;
+	}
+
+	for (FrameBuffer::Plane &plane : planes)
+		plane.fd = fd;
+
+	return std::make_unique<HALFrameBuffer>(planes, nullptr);
 }
 
 PUBLIC_FRAME_BUFFER_ALLOCATOR_IMPLEMENTATION

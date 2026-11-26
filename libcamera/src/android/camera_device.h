@@ -84,6 +84,8 @@ private:
 
 	void stop() LIBCAMERA_TSA_EXCLUDES(stateMutex_);
 
+	std::shared_ptr<const native_handle_t>
+	acquireBufferHandle(buffer_handle_t slot);
 	std::unique_ptr<HALFrameBuffer>
 	createFrameBuffer(const buffer_handle_t camera3buffer,
 			  libcamera::PixelFormat pixelFormat,
@@ -120,6 +122,15 @@ private:
 	libcamera::Mutex descriptorsMutex_ LIBCAMERA_TSA_ACQUIRED_AFTER(stateMutex_);
 	std::queue<std::unique_ptr<Camera3RequestDescriptor>> descriptors_
 		LIBCAMERA_TSA_GUARDED_BY(descriptorsMutex_);
+
+	/*
+	 * HAL-owned clones of the buffer handles delivered by the framework,
+	 * indexed by the stable per-buffer slot pointer used by the camera
+	 * service. Protects bufferHandles_.
+	 */
+	libcamera::Mutex bufferHandlesMutex_;
+	std::map<const void *, std::shared_ptr<const native_handle_t>> bufferHandles_
+		LIBCAMERA_TSA_GUARDED_BY(bufferHandlesMutex_);
 
 	std::string maker_;
 	std::string model_;

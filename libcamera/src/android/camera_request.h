@@ -45,6 +45,13 @@ public:
 
 		CameraStream *stream;
 		buffer_handle_t *camera3Buffer;
+		/*
+		 * HAL-owned clone of the buffer handle, kept alive for the whole
+		 * request. The handle referenced by camera3Buffer is owned by
+		 * the camera service and is only guaranteed to be valid for the
+		 * duration of the binder call that delivers the request.
+		 */
+		std::shared_ptr<const native_handle_t> ownedBuffer;
 		std::unique_ptr<HALFrameBuffer> frameBuffer;
 		libcamera::UniqueFD fence;
 		Status status = Status::Success;
