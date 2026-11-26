@@ -13,6 +13,7 @@ Checked out at `external/vangogh` by the local manifest shipped with
 |---|---|
 | `libcamera/` | libcamera v0.6.0 with a Soong build and fixes for the simple pipeline, the software ISP and the Android camera HAL. Provides `libcamera`, `ipa_soft_simple` and `camera.libcamera_hal`. It coexists with AOSP `external/libcamera`, which is an older release. |
 | `patches/external/mesa3d/` | Turnip (freedreno Vulkan) build glue and fixes for Adreno 620 on the mainline msm DRM driver. |
+| `patches/external/minigbm/` | Gralloc: MSM backend always built, `cros_gralloc_handle.h` exported to libcamera, allocation error path and gralloc0 metadata fixes. |
 | `patches/hardware/interfaces/` | Bluetooth AIDL HAL initialization fix; camera device 3.2 compatibility with the prebuilt vendor camera provider. |
 | `apply-patches.sh` | Applies everything under `patches/` to the synced tree. |
 
@@ -35,6 +36,10 @@ after every sync.
 | mesa3d 0003 | Mark VSC initialized only after it is allocated | Matches upstream Mesa |
 | mesa3d 0004 | Bind `VkNativeBufferANDROID` memory in `vkBindImageMemory2` (deferred swapchain allocation) | To be sent upstream |
 | mesa3d 0005 | Register the IMapper backend of `u_gralloc` | To be sent upstream |
+| minigbm 0001 | Export `cros_gralloc_handle.h` through `libminigbm_gralloc_headers` for libcamera | Android build glue |
+| minigbm 0002 | Always build the MSM backend (the `minigbm.platform` soong config is not applied) | Device workaround |
+| minigbm 0003 | Fix a double free on late allocation errors | To be sent upstream |
+| minigbm 0004 | gralloc0: enable the metadata fd that `allocate()` requires | To be sent upstream |
 | interfaces 0001 | Bluetooth AIDL HAL: return after reporting an initialization failure | To be sent upstream |
 | interfaces 0002 | Camera device 3.2: export the constructors under the names used by the prebuilt vendor provider | Device workaround; planned to move into a shim library in device_xiaomi_sm7250-common |
 

@@ -1,0 +1,43 @@
+From c55f64741a37645ed41e7ce5c03bcb378ae89e1a Mon Sep 17 00:00:00 2001
+From: ThingOfNull <16662311+ThingOfNull@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 05:13:02 +0800
+Subject: [PATCH 3/4] cros_gralloc: fix a double free on late allocation errors
+
+Once the cros_gralloc_buffer exists it owns the bo and the handle and
+frees both from its destructor. The error path freed them again.
+
+Change-Id: Ic0daefcf7ce0b65576c123fbe533df4950f27c49
+---
+ cros_gralloc/cros_gralloc_driver.cc | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/cros_gralloc/cros_gralloc_driver.cc b/cros_gralloc/cros_gralloc_driver.cc
+index b17c8c7..c280e0d 100644
+--- a/cros_gralloc/cros_gralloc_driver.cc
++++ b/cros_gralloc/cros_gralloc_driver.cc
+@@ -365,10 +365,19 @@ int32_t cros_gralloc_driver::allocate(const struct cros_gralloc_buffer_descripto
+ 	return 0;
+ 
+ destroy_hnd:
+-	native_handle_close(hnd);
+-	native_handle_delete(hnd);
++	/*
++	 * Once the cros_gralloc_buffer exists it owns bo_ and hnd_ and closes
++	 * both from its destructor. Freeing them here as well was a double
++	 * free that aborted the process on any late allocation error.
++	 */
++	if (buffer) {
++		buffer.reset();
++	} else {
++		native_handle_close(hnd);
++		native_handle_delete(hnd);
+ 
+-	drv_bo_destroy(bo);
++		drv_bo_destroy(bo);
++	}
+ 	return ret;
+ }
+ 
+-- 
+2.52.0
+

@@ -1,0 +1,30 @@
+From 612d70fc0c61c5f26de5cc82719b200f7d9008ea Mon Sep 17 00:00:00 2001
+From: ThingOfNull <16662311+ThingOfNull@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 05:29:57 +0800
+Subject: [PATCH 1/4] libminigbm_gralloc_headers: expose cros_gralloc_handle.h
+ to libcamera
+
+The libcamera Android HAL parses minigbm (cros_gralloc) buffer handles
+directly instead of assuming one contiguous dmabuf, so it needs the
+handle ABI header.
+
+Change-Id: Ic45f1396604769688e9f93aa7b5d905521449ba3
+---
+ Android.bp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/Android.bp b/Android.bp
+index c1a69eb..b3ae12a 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -257,6 +257,7 @@ cc_library_headers {
+     export_include_dirs: ["cros_gralloc"],
+     visibility: [
+         "//device/generic/goldfish/hals/hwc3:__subpackages__",
++        "//external/libcamera-upstream:__subpackages__",
+     ],
+ }
+ 
+-- 
+2.52.0
+

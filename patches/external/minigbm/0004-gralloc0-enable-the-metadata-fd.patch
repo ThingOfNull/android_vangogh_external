@@ -1,0 +1,36 @@
+From 40844ac717e9f8d26d92d2263739a1568d829a0e Mon Sep 17 00:00:00 2001
+From: ThingOfNull <16662311+ThingOfNull@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 05:13:04 +0800
+Subject: [PATCH 4/4] gralloc0: enable the metadata fd
+
+cros_gralloc_driver::allocate() always initializes the metadata region
+and fails without a reserved-region fd. Enable it like the gralloc4
+path; gralloc0 clients ignore the extra fd.
+
+Change-Id: I579cab10bf17bd890b28eddbe97ea68f5858e5fa
+---
+ cros_gralloc/gralloc0/gralloc0.cc | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/cros_gralloc/gralloc0/gralloc0.cc b/cros_gralloc/gralloc0/gralloc0.cc
+index b6f493d..7ea8ae5 100644
+--- a/cros_gralloc/gralloc0/gralloc0.cc
++++ b/cros_gralloc/gralloc0/gralloc0.cc
+@@ -81,7 +81,13 @@ static int gralloc0_alloc(alloc_device_t *dev, int w, int h, int format, int usa
+ 	descriptor.droid_usage = usage;
+ 	descriptor.drm_format = cros_gralloc_convert_format(format);
+ 	descriptor.use_flags = cros_gralloc_convert_usage(usage);
+-	descriptor.enable_metadata_fd = false;
++	/*
++	 * cros_gralloc_driver::allocate() always initializes the buffer
++	 * metadata region and fails without a reserved-region fd. Enable the
++	 * metadata fd like the gralloc4 path does; legacy gralloc0 clients
++	 * simply ignore the extra fd in the native handle.
++	 */
++	descriptor.enable_metadata_fd = true;
+ 
+ 	if (!mod->driver->is_supported(&descriptor)) {
+ 		ALOGE("Unsupported combination -- HAL format: %u, HAL usage: %u, "
+-- 
+2.52.0
+

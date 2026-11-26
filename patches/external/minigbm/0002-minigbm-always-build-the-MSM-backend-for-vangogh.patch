@@ -1,0 +1,38 @@
+From ec9200a8ec861f94bc8490f38d25a8ba799b0f2e Mon Sep 17 00:00:00 2001
+From: ThingOfNull <16662311+ThingOfNull@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 05:12:59 +0800
+Subject: [PATCH 2/4] minigbm: always build the MSM backend for vangogh
+
+The soong_config select on minigbm.platform is not applied in this
+build, so libminigbm_gralloc was built without DRV_MSM and the AIDL
+allocator failed with "Failed to initialize driver".
+
+Change-Id: I6a23f2ab672a1547cc23b4008279fed01b320799
+---
+ Android.bp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/Android.bp b/Android.bp
+index b3ae12a..2bed373 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -241,7 +241,15 @@ rust_bindgen {
+ cc_library_shared {
+     name: "libminigbm_gralloc",
+     defaults: ["minigbm_cros_gralloc_library_defaults"],
+-    cflags: generic_cflags,
++    /*
++     * This tree only serves vangogh (Adreno/SM7250 with the mainline msm
++     * DRM driver).  Build the MSM backend unconditionally: the
++     * soong_config select on minigbm.platform is not delivered in this
++     * build environment, which left the library without DRV_MSM and made
++     * the AIDL graphics allocator fail with "Failed to initialize
++     * driver."
++     */
++    cflags: msm_cflags,
+ }
+ 
+ cc_library_shared {
+-- 
+2.52.0
+
