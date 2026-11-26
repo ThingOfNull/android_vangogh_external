@@ -1,0 +1,764 @@
+// Soong build for upstream libcamera v0.6.0 (tag v0.6.0, commit 3c17d1fbb2bd93f221afee788ebf0d7394032e4d).
+//
+// This project is a plain copy of the upstream release.  The build file is
+// modelled on AOSP's platform/external/libcamera (android-16.0.0_r4) Soong
+// build, which is the reference integration for Android 16 / LineageOS 23.
+//
+// Installed outputs (vendor partition):
+//   /vendor/lib64/libcamera.so
+//   /vendor/lib64/libcamera-base.so
+//   /vendor/lib64/libcamera/ipa/ipa_soft_simple.so
+//   /vendor/lib64/hw/camera.libcamera_hal.so
+//   /vendor/bin/cam
+//   /vendor/etc/camera/libcamera/camera_hal.yaml
+
+package {
+    default_visibility: [
+        ":__subpackages__",
+        "//device/xiaomi:__subpackages__",
+        "//vendor:__subpackages__",
+    ],
+}
+
+// Upstream (v0.6.0) codegen tools.  The AOSP fork's equivalents use a
+// filename-based CLI and the older format template, so the matching upstream
+// scripts are built as host python binaries from utils/codegen/Android.bp.
+
+//
+// Headers
+//
+
+cc_library_headers {
+    name: "libcamera_upstream_headers",
+    vendor: true,
+    export_include_dirs: [
+        "include",
+        "src/libcamera",
+    ],
+}
+
+cc_library_headers {
+    name: "libcamera_upstream_version_header",
+    vendor: true,
+    export_include_dirs: ["soong/include"],
+}
+
+//
+// Generated headers / sources
+//
+
+genrule {
+    name: "lcam_control_ids_h",
+    srcs: [
+        "src/libcamera/control_ids_core.yaml",
+        "src/libcamera/control_ids_debug.yaml",
+        "src/libcamera/control_ids_draft.yaml",
+        "src/libcamera/control_ranges.yaml",
+        "include/libcamera/control_ids.h.in",
+    ],
+    tools: ["lcam_gen_controls_host"],
+    cmd: "$(location lcam_gen_controls_host)" +
+        " -o $(genDir)/include/libcamera/control_ids.h" +
+        " --mode controls" +
+        " -t $(location include/libcamera/control_ids.h.in)" +
+        " -r $(location src/libcamera/control_ranges.yaml)" +
+        " $(location src/libcamera/control_ids_core.yaml)" +
+        " $(location src/libcamera/control_ids_debug.yaml)" +
+        " $(location src/libcamera/control_ids_draft.yaml)",
+    out: ["include/libcamera/control_ids.h"],
+    // "include/libcamera" lets the IPA sources use the upstream bare include
+    // (#include "control_ids.h").
+    export_include_dirs: [".", "include", "include/libcamera"],
+}
+
+genrule {
+    name: "lcam_control_ids_cpp",
+    srcs: [
+        "src/libcamera/control_ids_core.yaml",
+        "src/libcamera/control_ids_debug.yaml",
+        "src/libcamera/control_ids_draft.yaml",
+        "src/libcamera/control_ranges.yaml",
+        "src/libcamera/control_ids.cpp.in",
+    ],
+    tools: [":lcam_gen_controls_host"],
+    cmd: "$(location :lcam_gen_controls_host)" +
+        " -o $(genDir)/src/libcamera/control_ids.cpp" +
+        " --mode controls" +
+        " -t $(location src/libcamera/control_ids.cpp.in)" +
+        " -r $(location src/libcamera/control_ranges.yaml)" +
+        " $(location src/libcamera/control_ids_core.yaml)" +
+        " $(location src/libcamera/control_ids_debug.yaml)" +
+        " $(location src/libcamera/control_ids_draft.yaml)",
+    out: ["src/libcamera/control_ids.cpp"],
+    export_include_dirs: ["."],
+}
+
+genrule {
+    name: "lcam_property_ids_h",
+    srcs: [
+        "src/libcamera/property_ids_core.yaml",
+        "src/libcamera/property_ids_draft.yaml",
+        "src/libcamera/control_ranges.yaml",
+        "include/libcamera/control_ids.h.in",
+    ],
+    tools: [":lcam_gen_controls_host"],
+    cmd: "$(location :lcam_gen_controls_host)" +
+        " -o $(genDir)/include/libcamera/property_ids.h" +
+        " --mode properties" +
+        " -t $(location include/libcamera/control_ids.h.in)" +
+        " -r $(location src/libcamera/control_ranges.yaml)" +
+        " $(location src/libcamera/property_ids_core.yaml)" +
+        " $(location src/libcamera/property_ids_draft.yaml)",
+    out: ["include/libcamera/property_ids.h"],
+    export_include_dirs: [".", "include"],
+}
+
+genrule {
+    name: "lcam_property_ids_cpp",
+    srcs: [
+        "src/libcamera/property_ids_core.yaml",
+        "src/libcamera/property_ids_draft.yaml",
+        "src/libcamera/control_ranges.yaml",
+        "src/libcamera/control_ids.cpp.in",
+    ],
+    tools: [":lcam_gen_controls_host"],
+    cmd: "$(location :lcam_gen_controls_host)" +
+        " -o $(genDir)/src/libcamera/property_ids.cpp" +
+        " --mode properties" +
+        " -t $(location src/libcamera/control_ids.cpp.in)" +
+        " -r $(location src/libcamera/control_ranges.yaml)" +
+        " $(location src/libcamera/property_ids_core.yaml)" +
+        " $(location src/libcamera/property_ids_draft.yaml)",
+    out: ["src/libcamera/property_ids.cpp"],
+    export_include_dirs: ["."],
+}
+
+genrule {
+    name: "lcam_formats_h",
+    srcs: [
+        "src/libcamera/formats.yaml",
+        "include/libcamera/formats.h.in",
+        "include/linux/drm_fourcc.h",
+    ],
+    tools: ["lcam_gen_formats_host"],
+    cmd: "$(location lcam_gen_formats_host)" +
+        " -o $(out)" +
+        " $(in)",
+    out: ["include/libcamera/formats.h"],
+    export_include_dirs: [".", "include"],
+}
+
+// libcamera.h: umbrella public header, generated by sorted #include like
+// upstream meson's gen-header.sh custom_target.
+genrule {
+    name: "lcam_libcamera_h",
+    srcs: [
+        "include/libcamera/camera.h",
+        "include/libcamera/camera_manager.h",
+        "include/libcamera/color_space.h",
+        "include/libcamera/controls.h",
+        "include/libcamera/fence.h",
+        "include/libcamera/framebuffer.h",
+        "include/libcamera/framebuffer_allocator.h",
+        "include/libcamera/geometry.h",
+        "include/libcamera/logging.h",
+        "include/libcamera/orientation.h",
+        "include/libcamera/pixel_format.h",
+        "include/libcamera/request.h",
+        "include/libcamera/stream.h",
+        "include/libcamera/transform.h",
+        "soong/include/libcamera/version.h",
+        ":lcam_control_ids_h",
+        ":lcam_property_ids_h",
+        ":lcam_formats_h",
+    ],
+    tool_files: ["utils/codegen/gen-header.sh"],
+    cmd: "$(location utils/codegen/gen-header.sh) $(out) $(in)",
+    out: ["include/libcamera/libcamera.h"],
+    export_include_dirs: [".", "include"],
+}
+
+genrule {
+    name: "lcam_tracepoints_h",
+    srcs: [
+        "include/libcamera/internal/tracepoints.h.in",
+        "include/libcamera/internal/tracepoints/buffer_enums.tp",
+        "include/libcamera/internal/tracepoints/request_enums.tp",
+        "include/libcamera/internal/tracepoints/pipeline.tp",
+        "include/libcamera/internal/tracepoints/request.tp",
+    ],
+    tools: ["lcam_gen_tp_host"],
+    tool_files: ["soong/tp_pathfix.sh"],
+    cmd: "$(location soong/tp_pathfix.sh) $(location lcam_gen_tp_host)" +
+        " $(genDir)" +
+        " $(out)" +
+        " $(in)",
+    out: ["include/libcamera/internal/tracepoints.h"],
+    export_include_dirs: [".", "include"],
+}
+
+// Templates bytecode zip built from the v0.6.0 templates (the AOSP fork's
+// precompiled zip carries the fork's older templates).
+genrule {
+    name: "lcam_mojom_templates",
+    srcs: [
+        "utils/codegen/ipc/generators/libcamera_templates/core_ipa_interface.h.tmpl",
+        "utils/codegen/ipc/generators/libcamera_templates/core_ipa_serializer.h.tmpl",
+        "utils/codegen/ipc/generators/libcamera_templates/definition_functions.tmpl",
+        "utils/codegen/ipc/generators/libcamera_templates/module_ipa_interface.h.tmpl",
+        "utils/codegen/ipc/generators/libcamera_templates/module_ipa_proxy.cpp.tmpl",
+        "utils/codegen/ipc/generators/libcamera_templates/module_ipa_proxy.h.tmpl",
+        "utils/codegen/ipc/generators/libcamera_templates/module_ipa_proxy_worker.cpp.tmpl",
+        "utils/codegen/ipc/generators/libcamera_templates/module_ipa_serializer.h.tmpl",
+        "utils/codegen/ipc/generators/libcamera_templates/proxy_functions.tmpl",
+        "utils/codegen/ipc/generators/libcamera_templates/serializer.tmpl",
+    ],
+    tools: ["libcamera_ipc_generate_host"],
+    cmd: "$(location libcamera_ipc_generate_host)" +
+        " precompile" +
+        " --sample_precompile_template $(location utils/codegen/ipc/generators/libcamera_templates/core_ipa_interface.h.tmpl)" +
+        " --output_file $(genDir)/utils/codegen/ipc/libcamera_templates.zip",
+    out: ["utils/codegen/ipc/libcamera_templates.zip"],
+}
+
+// core.mojom -> core_ipa_interface.h / core_ipa_serializer.h
+genrule {
+    name: "lcam_core_ipa_module",
+    srcs: ["include/libcamera/ipa/core.mojom"],
+    tools: ["libcamera_ipc_parser_host"],
+    cmd: "$(location libcamera_ipc_parser_host)" +
+        " --output-root $(genDir)" +
+        " --input-root ./external/libcamera-upstream" +
+        " --mojoms $(location include/libcamera/ipa/core.mojom)",
+    out: ["include/libcamera/ipa/core.mojom-module"],
+    export_include_dirs: [".", "include"],
+}
+
+genrule {
+    name: "lcam_core_ipa_interface_h",
+    srcs: [
+        ":lcam_core_ipa_module",
+        ":lcam_mojom_templates",
+    ],
+    tools: ["libcamera_ipc_generate_host"],
+    tool_files: ["soong/ipc_generate_pathfix.sh"],
+    cmd: "$(location soong/ipc_generate_pathfix.sh) $(location libcamera_ipc_generate_host)" +
+        " generate -g libcamera" +
+        " --bytecode_path $(location :lcam_mojom_templates)" +
+        " --libcamera_generate_core_header" +
+        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/core_ipa_interface.h" +
+        " $(location :lcam_core_ipa_module)",
+    out: ["include/libcamera/ipa/core_ipa_interface.h"],
+    // "include/libcamera/ipa" lets IPA sources use the upstream bare include
+    // (#include "core_ipa_interface.h").
+    export_include_dirs: [".", "include", "include/libcamera/ipa"],
+}
+
+genrule {
+    name: "lcam_core_ipa_serializer_h",
+    srcs: [
+        ":lcam_core_ipa_module",
+        ":lcam_mojom_templates",
+    ],
+    tools: ["libcamera_ipc_generate_host"],
+    tool_files: ["soong/ipc_generate_pathfix.sh"],
+    cmd: "$(location soong/ipc_generate_pathfix.sh) $(location libcamera_ipc_generate_host)" +
+        " generate -g libcamera" +
+        " --bytecode_path $(location :lcam_mojom_templates)" +
+        " --libcamera_generate_core_serializer" +
+        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/core_ipa_serializer.h" +
+        " $(location :lcam_core_ipa_module)",
+    out: ["include/libcamera/ipa/core_ipa_serializer.h"],
+    export_include_dirs: [".", "include"],
+}
+
+// soft.mojom -> soft_ipa_{interface,serializer,proxy}.h and soft_ipa_proxy.cpp
+genrule {
+    name: "lcam_soft_ipa_module",
+    srcs: [
+        "include/libcamera/ipa/core.mojom",
+        "include/libcamera/ipa/soft.mojom",
+    ],
+    tools: ["libcamera_ipc_parser_host"],
+    cmd: "$(location libcamera_ipc_parser_host)" +
+        " --output-root $(genDir)" +
+        " --input-root ./external/libcamera-upstream" +
+        " --mojoms $(location include/libcamera/ipa/core.mojom)" +
+        " $(location include/libcamera/ipa/soft.mojom)",
+    out: ["include/libcamera/ipa/soft.mojom-module"],
+    export_include_dirs: [".", "include"],
+}
+
+genrule {
+    name: "lcam_soft_ipa_interface_h",
+    srcs: [
+        ":lcam_soft_ipa_module",
+        ":lcam_mojom_templates",
+    ],
+    tools: ["libcamera_ipc_generate_host"],
+    tool_files: ["soong/ipc_generate_pathfix.sh"],
+    cmd: "$(location soong/ipc_generate_pathfix.sh) $(location libcamera_ipc_generate_host)" +
+        " generate -g libcamera" +
+        " --bytecode_path $(location :lcam_mojom_templates)" +
+        " --libcamera_generate_header" +
+        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/soft_ipa_interface.h" +
+        " $(location :lcam_soft_ipa_module)",
+    out: ["include/libcamera/ipa/soft_ipa_interface.h"],
+    export_include_dirs: [".", "include"],
+}
+
+genrule {
+    name: "lcam_soft_ipa_serializer_h",
+    srcs: [
+        ":lcam_soft_ipa_module",
+        ":lcam_mojom_templates",
+    ],
+    tools: ["libcamera_ipc_generate_host"],
+    tool_files: ["soong/ipc_generate_pathfix.sh"],
+    cmd: "$(location soong/ipc_generate_pathfix.sh) $(location libcamera_ipc_generate_host)" +
+        " generate -g libcamera" +
+        " --bytecode_path $(location :lcam_mojom_templates)" +
+        " --libcamera_generate_serializer" +
+        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/soft_ipa_serializer.h" +
+        " $(location :lcam_soft_ipa_module)",
+    out: ["include/libcamera/ipa/soft_ipa_serializer.h"],
+    export_include_dirs: [".", "include"],
+}
+
+genrule {
+    name: "lcam_soft_ipa_proxy_h",
+    srcs: [
+        ":lcam_soft_ipa_module",
+        ":lcam_mojom_templates",
+    ],
+    tools: ["libcamera_ipc_generate_host"],
+    tool_files: ["soong/ipc_generate_pathfix.sh"],
+    cmd: "$(location soong/ipc_generate_pathfix.sh) $(location libcamera_ipc_generate_host)" +
+        " generate -g libcamera" +
+        " --bytecode_path $(location :lcam_mojom_templates)" +
+        " --libcamera_generate_proxy_h" +
+        " --libcamera_output_path=$(genDir)/include/libcamera/ipa/soft_ipa_proxy.h" +
+        " $(location :lcam_soft_ipa_module)",
+    out: ["include/libcamera/ipa/soft_ipa_proxy.h"],
+    export_include_dirs: [".", "include"],
+}
+
+genrule {
+    name: "lcam_soft_ipa_proxy_cpp",
+    srcs: [
+        ":lcam_soft_ipa_module",
+        ":lcam_mojom_templates",
+    ],
+    tools: ["libcamera_ipc_generate_host"],
+    tool_files: ["soong/ipc_generate_pathfix.sh"],
+    cmd: "$(location soong/ipc_generate_pathfix.sh) $(location libcamera_ipc_generate_host)" +
+        " generate -g libcamera" +
+        " --bytecode_path $(location :lcam_mojom_templates)" +
+        " --libcamera_generate_proxy_cpp" +
+        " --libcamera_output_path=$(genDir)/src/libcamera/soft_ipa_proxy.cpp" +
+        " $(location :lcam_soft_ipa_module)",
+    out: ["src/libcamera/soft_ipa_proxy.cpp"],
+    export_include_dirs: ["."],
+}
+
+//
+// Common flags
+//
+
+cc_defaults {
+    name: "libcamera_upstream_defaults",
+    vendor: true,
+    cpp_std: "c++17",
+    rtti: true,
+    header_libs: [
+        "libcamera_upstream_headers",
+    ],
+    export_header_lib_headers: [
+        "libcamera_upstream_headers",
+    ],
+    local_include_dirs: [
+        "include",
+        "src/libcamera",
+    ],
+    cflags: [
+        "-D_GNU_SOURCE",
+        // include/libcamera/base/private.h rejects inclusion without it;
+        // upstream and the AOSP fork both define it for the whole build.
+        "-DLIBCAMERA_BASE_PRIVATE",
+        "-DHAVE_LOCALE_T=1",
+        "-DHAVE_MEMFD_CREATE=1",
+        "-DHAVE_FILE_SEALS=1",
+        "-DHAVE_CLOSE_RANGE=1",
+        "-DHAVE_IPA_PUBKEY=0",
+        // No IPA signing key and no isolated proxy worker on Android:
+        // ipa_manager.cpp runs the IPA in-process under this define.
+        "-DHAVE_ANDROID_OS=1",
+        "-DLIBCAMERA_SYSCONF_DIR=\"/vendor/etc/camera/libcamera\"",
+        "-DLIBCAMERA_DATA_DIR=\"/vendor/etc/camera/libcamera\"",
+        "-DIPA_MODULE_DIR=\"/vendor/lib64/libcamera/ipa\"",
+        "-DIPA_CONFIG_DIR=\"/vendor/etc/camera/libcamera/ipa\"",
+        "-DIPA_PROXY_DIR=\"\"",
+        "-Wno-error",
+        "-Wno-unused-parameter",
+        "-Wno-unused-private-field",
+        "-Wno-unused-but-set-variable",
+        "-Wno-sign-compare",
+        "-Wno-missing-field-initializers",
+        "-Wno-tautological-constant-out-of-range-compare",
+        "-Wno-deprecated-declarations",
+        "-Wno-invalid-offsetof",
+    ],
+}
+
+cc_defaults {
+    name: "libcamera_upstream_generated_headers",
+    generated_headers: [
+        "lcam_control_ids_h",
+        "lcam_property_ids_h",
+        "lcam_formats_h",
+        "lcam_libcamera_h",
+        "lcam_tracepoints_h",
+        "lcam_core_ipa_interface_h",
+        "lcam_core_ipa_serializer_h",
+        "lcam_soft_ipa_interface_h",
+        "lcam_soft_ipa_serializer_h",
+        "lcam_soft_ipa_proxy_h",
+    ],
+    header_libs: [
+        "libcamera_upstream_version_header",
+    ],
+    export_header_lib_headers: [
+        "libcamera_upstream_version_header",
+    ],
+}
+
+//
+// libcamera-base.so
+//
+
+cc_defaults {
+    name: "libcamera_base_defaults",
+    defaults: ["libcamera_upstream_defaults"],
+    cflags: [
+        "-DLIBCAMERA_BASE_PRIVATE",
+    ],
+    shared_libs: [
+        "liblog",
+    ],
+    srcs: [
+        "src/libcamera/base/backtrace.cpp",
+        "src/libcamera/base/bound_method.cpp",
+        "src/libcamera/base/class.cpp",
+        "src/libcamera/base/event_dispatcher.cpp",
+        "src/libcamera/base/event_dispatcher_poll.cpp",
+        "src/libcamera/base/event_notifier.cpp",
+        "src/libcamera/base/file.cpp",
+        "src/libcamera/base/flags.cpp",
+        "src/libcamera/base/log.cpp",
+        "src/libcamera/base/memfd.cpp",
+        "src/libcamera/base/message.cpp",
+        "src/libcamera/base/mutex.cpp",
+        "src/libcamera/base/object.cpp",
+        "src/libcamera/base/semaphore.cpp",
+        "src/libcamera/base/shared_fd.cpp",
+        "src/libcamera/base/signal.cpp",
+        "src/libcamera/base/thread.cpp",
+        "src/libcamera/base/timer.cpp",
+        "src/libcamera/base/unique_fd.cpp",
+        "src/libcamera/base/utils.cpp",
+    ],
+}
+
+cc_library_shared {
+    name: "libcamera-base",
+    defaults: ["libcamera_base_defaults"],
+}
+
+//
+// libcamera.so (core + simple pipeline + software ISP)
+//
+
+cc_library_shared {
+    name: "libcamera",
+    defaults: [
+        "libcamera_upstream_defaults",
+        "libcamera_upstream_generated_headers",
+    ],
+    shared_libs: [
+        "libcamera-base",
+        "libdl",
+        "liblog",
+    ],
+    static_libs: [
+        "libyaml",
+    ],
+    srcs: [
+        // public
+        "src/libcamera/camera.cpp",
+        "src/libcamera/camera_manager.cpp",
+        "src/libcamera/color_space.cpp",
+        "src/libcamera/controls.cpp",
+        "src/libcamera/fence.cpp",
+        "src/libcamera/framebuffer.cpp",
+        "src/libcamera/framebuffer_allocator.cpp",
+        "src/libcamera/geometry.cpp",
+        "src/libcamera/orientation.cpp",
+        "src/libcamera/pixel_format.cpp",
+        "src/libcamera/request.cpp",
+        "src/libcamera/stream.cpp",
+        "src/libcamera/transform.cpp",
+        "soong/version.cpp",
+        ":lcam_control_ids_cpp",
+        ":lcam_property_ids_cpp",
+        ":lcam_soft_ipa_proxy_cpp",
+        // internal
+        "src/libcamera/bayer_format.cpp",
+        "src/libcamera/byte_stream_buffer.cpp",
+        "src/libcamera/camera_controls.cpp",
+        "src/libcamera/camera_lens.cpp",
+        "src/libcamera/clock_recovery.cpp",
+        "src/libcamera/control_serializer.cpp",
+        "src/libcamera/control_validator.cpp",
+        "src/libcamera/converter.cpp",
+        "src/libcamera/debug_controls.cpp",
+        "src/libcamera/delayed_controls.cpp",
+        "src/libcamera/device_enumerator.cpp",
+        "src/libcamera/device_enumerator_sysfs.cpp",
+        "src/libcamera/dma_buf_allocator.cpp",
+        "src/libcamera/formats.cpp",
+        "src/libcamera/global_configuration.cpp",
+        "src/libcamera/ipa_controls.cpp",
+        "src/libcamera/ipa_data_serializer.cpp",
+        "src/libcamera/ipa_interface.cpp",
+        "src/libcamera/ipa_manager.cpp",
+        "src/libcamera/ipa_module.cpp",
+        "src/libcamera/ipa_proxy.cpp",
+        "src/libcamera/ipc_pipe.cpp",
+        "src/libcamera/ipc_pipe_unixsocket.cpp",
+        "src/libcamera/ipc_unixsocket.cpp",
+        "src/libcamera/mapped_framebuffer.cpp",
+        "src/libcamera/matrix.cpp",
+        "src/libcamera/media_device.cpp",
+        "src/libcamera/media_object.cpp",
+        "src/libcamera/media_pipeline.cpp",
+        "src/libcamera/pipeline_handler.cpp",
+        "src/libcamera/process.cpp",
+        "src/libcamera/pub_key.cpp",
+        "src/libcamera/shared_mem_object.cpp",
+        "src/libcamera/source_paths.cpp",
+        "src/libcamera/sysfs.cpp",
+        "src/libcamera/v4l2_device.cpp",
+        "src/libcamera/v4l2_pixelformat.cpp",
+        "src/libcamera/v4l2_request.cpp",
+        "src/libcamera/v4l2_subdevice.cpp",
+        "src/libcamera/v4l2_videodevice.cpp",
+        "src/libcamera/vector.cpp",
+        "src/libcamera/yaml_parser.cpp",
+        // converter
+        "src/libcamera/converter/converter_dw100.cpp",
+        "src/libcamera/converter/converter_dw100_vertexmap.cpp",
+        "src/libcamera/converter/converter_v4l2_m2m.cpp",
+        // pipelines: simple only
+        "src/libcamera/pipeline/simple/simple.cpp",
+        // sensor helpers
+        "src/libcamera/sensor/camera_sensor.cpp",
+        "src/libcamera/sensor/camera_sensor_legacy.cpp",
+        "src/libcamera/sensor/camera_sensor_properties.cpp",
+        "src/libcamera/sensor/camera_sensor_raw.cpp",
+        // software ISP
+        "src/libcamera/software_isp/debayer.cpp",
+        "src/libcamera/software_isp/debayer_cpu.cpp",
+        "src/libcamera/software_isp/software_isp.cpp",
+        "src/libcamera/software_isp/swstats_cpu.cpp",
+    ],
+}
+
+//
+// libipa (static helper library used by the software ISP IPA)
+//
+
+cc_library_static {
+    name: "libipa",
+    defaults: [
+        "libcamera_upstream_defaults",
+        "libcamera_upstream_generated_headers",
+    ],
+    export_include_dirs: ["src/ipa"],
+    shared_libs: [
+        "libcamera",
+        "libcamera-base",
+    ],
+    srcs: [
+        "src/ipa/libipa/agc_mean_luminance.cpp",
+        "src/ipa/libipa/algorithm.cpp",
+        "src/ipa/libipa/awb.cpp",
+        "src/ipa/libipa/awb_bayes.cpp",
+        "src/ipa/libipa/awb_grey.cpp",
+        "src/ipa/libipa/camera_sensor_helper.cpp",
+        "src/ipa/libipa/colours.cpp",
+        "src/ipa/libipa/exposure_mode_helper.cpp",
+        "src/ipa/libipa/fc_queue.cpp",
+        "src/ipa/libipa/fixedpoint.cpp",
+        "src/ipa/libipa/histogram.cpp",
+        "src/ipa/libipa/interpolator.cpp",
+        "src/ipa/libipa/lsc_polynomial.cpp",
+        "src/ipa/libipa/lux.cpp",
+        "src/ipa/libipa/module.cpp",
+        "src/ipa/libipa/pwl.cpp",
+    ],
+}
+
+//
+// ipa_soft_simple.so (software ISP IPA module)
+//
+
+cc_library_shared {
+    name: "ipa_soft_simple",
+    defaults: [
+        "libcamera_upstream_defaults",
+        "libcamera_upstream_generated_headers",
+    ],
+    relative_install_path: "libcamera/ipa",
+    local_include_dirs: [
+        "include",
+        "src/ipa",
+        "src/ipa/simple",
+        "src/libcamera",
+    ],
+    shared_libs: [
+        "libcamera",
+        "libcamera-base",
+    ],
+    static_libs: [
+        "libipa",
+    ],
+    srcs: [
+        "src/ipa/simple/ipa_context.cpp",
+        "src/ipa/simple/soft_simple.cpp",
+        "src/ipa/simple/algorithms/agc.cpp",
+        "src/ipa/simple/algorithms/awb.cpp",
+        "src/ipa/simple/algorithms/blc.cpp",
+        "src/ipa/simple/algorithms/ccm.cpp",
+        "src/ipa/simple/algorithms/lut.cpp",
+    ],
+}
+
+//
+// camera.libcamera_hal.so (Android Camera HAL 3 module, legacy HIDL provider)
+//
+
+cc_library_shared {
+    name: "camera.libcamera_hal",
+    defaults: [
+        "libcamera_upstream_defaults",
+        "libcamera_upstream_generated_headers",
+    ],
+    relative_install_path: "hw",
+    local_include_dirs: [
+        "include",
+        "src/android",
+        "src/android/jpeg",
+        "src/android/mm",
+        "src/libcamera",
+    ],
+    // cros_gralloc_handle.h: buffer layout of minigbm (cros_gralloc) handles.
+    header_libs: [
+        "libminigbm_gralloc_headers",
+    ],
+
+    shared_libs: [
+        "libcamera",
+        "libcamera-base",
+        "libcamera_metadata",
+        "libcutils",
+        "libdl",
+        "libexif",
+        "libhardware",
+        "libjpeg",
+        "liblog",
+    ],
+    static_libs: [
+        "libyaml",
+        "libyuv_static",
+    ],
+    srcs: [
+        "src/android/camera3_hal.cpp",
+        "src/android/camera_capabilities.cpp",
+        "src/android/camera_device.cpp",
+        "src/android/camera_hal_config.cpp",
+        "src/android/camera_hal_manager.cpp",
+        "src/android/camera_metadata.cpp",
+        "src/android/camera_ops.cpp",
+        "src/android/camera_request.cpp",
+        "src/android/camera_stream.cpp",
+        "src/android/hal_framebuffer.cpp",
+        "src/android/yuv/post_processor_yuv.cpp",
+        "src/android/jpeg/encoder_libjpeg.cpp",
+        "src/android/jpeg/exif.cpp",
+        "src/android/jpeg/post_processor_jpeg.cpp",
+        "src/android/jpeg/thumbnailer.cpp",
+        "src/android/mm/generic_camera_buffer.cpp",
+        "src/android/mm/generic_frame_buffer_allocator.cpp",
+    ],
+}
+
+//
+// cam (command line capture tool)
+//
+
+cc_binary {
+    name: "cam",
+    defaults: [
+        "libcamera_upstream_defaults",
+        "libcamera_upstream_generated_headers",
+    ],
+    local_include_dirs: [
+        "include",
+        "src/apps/common",
+        "src/libcamera",
+    ],
+    shared_libs: [
+        "libcamera",
+        "libcamera-base",
+        "libevent",
+    ],
+    static_libs: [
+        "libyaml",
+    ],
+    srcs: [
+        "src/apps/cam/camera_session.cpp",
+        "src/apps/cam/capture_script.cpp",
+        "src/apps/cam/file_sink.cpp",
+        "src/apps/cam/frame_sink.cpp",
+        "src/apps/cam/main.cpp",
+        "src/apps/common/event_loop.cpp",
+        "src/apps/common/image.cpp",
+        "src/apps/common/options.cpp",
+        "src/apps/common/ppm_writer.cpp",
+        "src/apps/common/stream_options.cpp",
+    ],
+}
+
+//
+// HAL configuration file
+//
+
+prebuilt_etc {
+    name: "libcamera_camera_hal_yaml",
+    vendor: true,
+    src: "soong/camera_hal.yaml",
+    filename: "camera_hal.yaml",
+    sub_dir: "camera/libcamera",
+}
+
+// IPA tuning data: ipa_proxy.cpp looks for
+// <IPA_CONFIG_DIR>/<ipa module name>/<tuning file>, i.e.
+// /vendor/etc/camera/libcamera/ipa/simple/uncalibrated.yaml.
+// Without it the soft ISP fails to init and the HAL exposes no camera.
+prebuilt_etc {
+    name: "libcamera_ipa_soft_simple_yaml",
+    vendor: true,
+    src: "src/ipa/simple/data/uncalibrated.yaml",
+    filename: "uncalibrated.yaml",
+    sub_dir: "camera/libcamera/ipa/simple",
+}

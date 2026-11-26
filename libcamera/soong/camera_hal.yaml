@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: CC0-1.0
+#
+# libcamera Android HAL configuration for vangogh (SM7250).
+#
+# The keys are camera IDs as assembled by libcamera's CameraSensor::generateId():
+# the sensor's device-tree node path with the "/sys/firmware/devicetree" prefix
+# stripped (e.g. "/soc@0/cci@ac4c000/i2c-bus@0/camera@10").
+#
+# Every internal camera MUST have an entry whose key is exactly the libcamera
+# camera id: the HAL drops internal cameras that have no matching entry.
+# The placeholder below is replaced with the real id once `cam -l` has been run
+# on the device (see CAMERA-LIBCAMERA-73.md).
+
+cameras:
+  # ov8856 (ultrawide, rear) on cci1 i2c0 0x10
+  "/base/soc/cci@ac4b000/i2c-bus@0/camera@10":
+    location: back
+    rotation: 0
+  # ov16a1q (front) on cci0 i2c0 0x36
+  "/base/soc/cci@ac4a000/i2c-bus@0/camera@36":
+    location: front
+    rotation: 0

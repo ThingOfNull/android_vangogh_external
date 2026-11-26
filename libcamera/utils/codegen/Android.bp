@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Host codegen tools for the upstream libcamera v0.6.0 sources.
+//
+// The modules live in this directory (rather than the package root) so that
+// Soong zips the scripts at the top of the par archive: gen-controls.py does
+// "from controls import Control", which only resolves when controls.py is a
+// top-level module of the archive.
+
+package {
+    default_visibility: [
+        "//external/libcamera-upstream:__subpackages__",
+    ],
+}
+
+python_library_host {
+    name: "lcam_controls_lib",
+    srcs: ["controls.py"],
+}
+
+python_binary_host {
+    name: "lcam_gen_controls_host",
+    srcs: ["gen-controls.py"],
+    main: "gen-controls.py",
+    libs: [
+        "lcam_controls_lib",
+        "pyyaml",
+        "py-jinja",
+    ],
+}
+
+python_binary_host {
+    name: "lcam_gen_formats_host",
+    srcs: ["gen-formats.py"],
+    main: "gen-formats.py",
+    libs: [
+        "pyyaml",
+        "py-jinja",
+    ],
+}
+
+python_binary_host {
+    name: "lcam_gen_tp_host",
+    srcs: ["gen-tp-header.py"],
+    main: "gen-tp-header.py",
+    libs: ["py-jinja"],
+}
