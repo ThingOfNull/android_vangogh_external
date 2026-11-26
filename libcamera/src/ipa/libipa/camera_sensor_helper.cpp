@@ -769,6 +769,36 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER("ov8858", CameraSensorHelperOv8858)
 
+class CameraSensorHelperOv8856 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperOv8856()
+	{
+		/*
+		 * Gain code 0x80 = 1x (matches OV8856_ANAL_GAIN_MIN 128 in
+		 * the kernel driver). Black pedestal taken as 0x40 at 10 bits.
+		 */
+		gain_ = AnalogueGainLinear{ 1, 0, 0, 128 };
+		blackLevel_ = 4096;
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("ov8856", CameraSensorHelperOv8856)
+
+class CameraSensorHelperOv16a1q : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperOv16a1q()
+	{
+		/*
+		 * Gain code 0x80 = 1x (kernel driver default exposure/gain).
+		 * Black pedestal taken as 0x40 at 10 bits.
+		 */
+		gain_ = AnalogueGainLinear{ 1, 0, 0, 128 };
+		blackLevel_ = 4096;
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("m02_f_ov16a1q", CameraSensorHelperOv16a1q)
+
 class CameraSensorHelperOv8865 : public CameraSensorHelper
 {
 public:

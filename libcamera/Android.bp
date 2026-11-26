@@ -758,7 +758,11 @@ prebuilt_etc {
 prebuilt_etc {
     name: "libcamera_ipa_soft_simple_yaml",
     vendor: true,
-    src: "src/ipa/simple/data/uncalibrated.yaml",
-    filename: "uncalibrated.yaml",
+    srcs: [
+        "src/ipa/simple/data/uncalibrated.yaml",
+        "src/ipa/simple/data/m02_f_ov16a1q.yaml",
+        "src/ipa/simple/data/ov8856.yaml",
+    ],
+    filename_from_src: true,
     sub_dir: "camera/libcamera/ipa/simple",
 }

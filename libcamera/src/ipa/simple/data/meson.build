@@ -2,6 +2,8 @@
 
 conf_files = files([
     'uncalibrated.yaml',
+    'm02_f_ov16a1q.yaml',
+    'ov8856.yaml',
 ])
 
 # The install_dir must match the name from the IPAModuleInfo

@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: CC0-1.0
+# Front camera OV16A1Q; the V4L2 subdevice entity name is
+# "m02_f_ov16a1q 3-0036", so libcamera's model() resolves to
+# "m02_f_ov16a1q" and this file must use that exact name.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  # OV16A1Q black pedestal taken as 10-bit 64 (0x40), expressed in the
+  # 16-bit tuning scale (64 << 6 = 4096), matching libcamera's 10-bit
+  # OV sensor convention (ov8865/imx219/imx258 etc.).
+  # Source: libcamera CameraSensorHelper convention + OV16A1Q datasheet
+  # pedestal. UNVERIFIED against a dark frame.
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  # No CCM until the sensor has been characterised with a colour chart.
+  # Enabling an untuned matrix degrades rather than improves colour.
+  # - Ccm:
+  #     ccms:
+  #       - ct: 6500
+  #         ccm: [ 1, 0, 0,
+  #                0, 1, 0,
+  #                0, 0, 1]
+  - Lut:
+  - Agc:
+...
