@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <queue>
+#include <string>
 #include <vector>
 
 #include <hardware/camera3.h>
