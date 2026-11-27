@@ -24,6 +24,8 @@
 
 #include "libcamera/internal/formats.h"
 
+#include "flash_led.h"
+
 using namespace libcamera;
 
 LOG_DECLARE_CATEGORY(HAL)
@@ -400,11 +402,13 @@ void CameraCapabilities::computeHwLevel(
 }
 
 int CameraCapabilities::initialize(std::shared_ptr<Camera> camera,
-				   int orientation, int facing)
+				   int orientation, int facing,
+				   const std::string &flashLedPath)
 {
 	camera_ = camera;
 	orientation_ = orientation;
 	facing_ = facing;
+	flashLedPath_ = flashLedPath;
 	rawStreamAvailable_ = false;
 	maxFrameDuration_ = 0;
 
@@ -1242,10 +1246,43 @@ int CameraCapabilities::initializeStaticMetadata()
 		    ControlRange::Def,
 		    ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
 
-	/* Flash static metadata. */
-	char flashAvailable = ANDROID_FLASH_INFO_AVAILABLE_FALSE;
+	/*
+	 * Flash static metadata.
+	 *
+	 * Only the back camera is wired to the single white PM8150L flash LED,
+	 * and only when the LED class node actually exists: the driver is
+	 * loaded from the vendor init script, so a missing node must report "no
+	 * flash" (set_torch_mode() then returns -ENOSYS) instead of advertising
+	 * a torch that cannot be driven.
+	 *
+	 * This reports the torch capability only. Flash-firing still capture is
+	 * not implemented: ANDROID_CONTROL_AE_AVAILABLE_MODES above advertises
+	 * AE_MODE_ON alone, so the framework never offers ON_AUTO_FLASH /
+	 * ON_ALWAYS_FLASH. STRENGTH_MAXIMUM_LEVEL = 1 declares "no strength
+	 * control" as required when flash is available.
+	 */
+	if (facing_ == CAMERA_FACING_BACK) {
+		std::string path = flashLedPath_.empty() ? FlashLed::defaultPath
+							 : flashLedPath_;
+		flashAvailable_ = FlashLed(path).available();
+	}
+
+	char flashAvailable = flashAvailable_ ? ANDROID_FLASH_INFO_AVAILABLE_TRUE
+					      : ANDROID_FLASH_INFO_AVAILABLE_FALSE;
 	staticMetadata_->addEntry(ANDROID_FLASH_INFO_AVAILABLE,
 				  flashAvailable);
+
+	if (flashAvailable_) {
+		int32_t strengthMaximumLevel = 1;
+		int32_t strengthDefaultLevel = 1;
+		staticMetadata_->addEntry(ANDROID_FLASH_INFO_STRENGTH_MAXIMUM_LEVEL,
+					  strengthMaximumLevel);
+		staticMetadata_->addEntry(ANDROID_FLASH_INFO_STRENGTH_DEFAULT_LEVEL,
+					  strengthDefaultLevel);
+
+		availableCharacteristicsKeys_.insert(ANDROID_FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
+		availableCharacteristicsKeys_.insert(ANDROID_FLASH_INFO_STRENGTH_DEFAULT_LEVEL);
+	}
 
 	/* Lens static metadata. */
 	std::vector<float> lensApertures = {

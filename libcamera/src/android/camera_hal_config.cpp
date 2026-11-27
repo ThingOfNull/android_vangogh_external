@@ -33,6 +33,7 @@ private:
 	int parseCameraConfigData(const std::string &cameraId, const YamlObject &);
 	int parseLocation(const YamlObject &, CameraConfigData &cameraConfigData);
 	int parseRotation(const YamlObject &, CameraConfigData &cameraConfigData);
+	void parseFlashLed(const YamlObject &, CameraConfigData &cameraConfigData);
 
 	std::map<std::string, CameraConfigData> *cameras_;
 };
@@ -106,6 +107,9 @@ int CameraHalConfig::Private::parseCameraConfigData(const std::string &cameraId,
 	if (parseRotation(cameraObject, cameraConfigData))
 		return -EINVAL;
 
+	/* Parse optional property "flash_led" */
+	parseFlashLed(cameraObject, cameraConfigData);
+
 	return 0;
 }
 
@@ -143,6 +147,19 @@ int CameraHalConfig::Private::parseRotation(const YamlObject &cameraObject,
 
 	cameraConfigData.rotation = rotation;
 	return 0;
+}
+
+void CameraHalConfig::Private::parseFlashLed(const YamlObject &cameraObject,
+					     CameraConfigData &cameraConfigData)
+{
+	/*
+	 * Optional, and not validated here: a path that does not point at a
+	 * usable LED class node simply leaves the torch unavailable.
+	 */
+	if (!cameraObject.contains("flash_led"))
+		return;
+
+	cameraConfigData.flashLedPath = cameraObject["flash_led"].get<std::string>("");
 }
 
 CameraHalConfig::CameraHalConfig()

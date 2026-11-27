@@ -33,6 +33,7 @@
 #include "camera_hal_config.h"
 #include "camera_ops.h"
 #include "camera_request.h"
+#include "flash_led.h"
 #include "hal_framebuffer.h"
 
 using namespace libcamera;
@@ -300,7 +301,8 @@ bool validateCropRotate(const camera3_stream_configuration_t &streamList)
 
 CameraDevice::CameraDevice(unsigned int id, std::shared_ptr<Camera> camera)
 	: id_(id), state_(State::Stopped), camera_(std::move(camera)),
-	  facing_(CAMERA_FACING_FRONT), orientation_(0)
+	  facing_(CAMERA_FACING_FRONT), orientation_(0),
+	  flashAvailable_(false), opened_(false), torchOn_(false)
 {
 	camera_->requestCompleted.connect(this, &CameraDevice::requestComplete);
 
@@ -428,7 +430,18 @@ int CameraDevice::initialize(const CameraConfigData *cameraConfigData)
 		orientation_ = 0;
 	}
 
-	return capabilities_.initialize(camera_, orientation_, facing_);
+	flashLedPath_ = cameraConfigData && !cameraConfigData->flashLedPath.empty()
+		      ? cameraConfigData->flashLedPath
+		      : FlashLed::defaultPath;
+
+	int ret = capabilities_.initialize(camera_, orientation_, facing_,
+					   flashLedPath_);
+	if (ret)
+		return ret;
+
+	flashAvailable_ = capabilities_.flashAvailable();
+
+	return 0;
 }
 
 /*
@@ -441,6 +454,24 @@ int CameraDevice::open(const hw_module_t *hardwareModule)
 	if (ret) {
 		LOG(HAL, Error) << "Failed to acquire the camera";
 		return ret;
+	}
+
+	{
+		MutexLocker stateLock(stateMutex_);
+		opened_ = true;
+	}
+
+	/*
+	 * The camera has a higher priority on the flash unit than torch mode:
+	 * turn the torch off if it was on and let the framework know the torch
+	 * can no longer be controlled until the camera is closed.
+	 */
+	if (flashAvailable_) {
+		if (torchOn_) {
+			FlashLed(flashLedPath_).setTorch(false);
+			torchOn_ = false;
+		}
+		notifyTorchStatus(TORCH_MODE_STATUS_NOT_AVAILABLE);
 	}
 
 	/* Initialize the hw_device_t in the instance camera3_module_t. */
@@ -464,6 +495,56 @@ void CameraDevice::close()
 	stop();
 
 	camera_->release();
+
+	{
+		MutexLocker stateLock(stateMutex_);
+		opened_ = false;
+	}
+
+	/*
+	 * The flash unit is free again: torch mode can be used until the next
+	 * open(). It is always off here, as open() disabled it.
+	 */
+	if (flashAvailable_) {
+		torchOn_ = false;
+		notifyTorchStatus(TORCH_MODE_STATUS_AVAILABLE_OFF);
+	}
+}
+
+int CameraDevice::setTorchMode(bool enable)
+{
+	if (!flashAvailable_)
+		return -ENOSYS;
+
+	{
+		MutexLocker stateLock(stateMutex_);
+		if (opened_)
+			return -EBUSY;
+	}
+
+	int ret = FlashLed(flashLedPath_).setTorch(enable);
+	if (ret) {
+		LOG(HAL, Error)
+			<< "Failed to " << (enable ? "enable" : "disable")
+			<< " torch: " << strerror(-ret);
+		return ret;
+	}
+
+	torchOn_ = enable;
+	notifyTorchStatus(enable ? TORCH_MODE_STATUS_AVAILABLE_ON
+				 : TORCH_MODE_STATUS_AVAILABLE_OFF);
+
+	return 0;
+}
+
+void CameraDevice::notifyTorchStatus(int status)
+{
+	if (!moduleCallbacks_ || !moduleCallbacks_->torch_mode_status_change)
+		return;
+
+	std::string id = std::to_string(id_);
+	moduleCallbacks_->torch_mode_status_change(moduleCallbacks_, id.c_str(),
+						   status);
 }
 
 void CameraDevice::flush()

@@ -60,6 +60,14 @@ public:
 	unsigned int maxJpegBufferSize() const;
 
 	void setCallbacks(const camera3_callback_ops_t *callbacks);
+	/*
+	 * Module-level callbacks (camera_module_callbacks_t), needed for the
+	 * torch_mode_status_change() notification. Owned by CameraHalManager.
+	 */
+	void setModuleCallbacks(const camera_module_callbacks_t *callbacks)
+	{
+		moduleCallbacks_ = callbacks;
+	}
 	const camera_metadata_t *getStaticMetadata();
 	const camera_metadata_t *constructDefaultRequestSettings(int type);
 	int configureStreams(camera3_stream_configuration_t *stream_list);
@@ -67,6 +75,9 @@ public:
 	void requestComplete(libcamera::Request *request);
 	void streamProcessingComplete(Camera3RequestDescriptor::StreamBuffer *bufferStream,
 				      Camera3RequestDescriptor::Status status);
+
+	/* Torch mode (camera_module_t::set_torch_mode). */
+	int setTorchMode(bool enable);
 
 protected:
 	std::string logPrefix() const override;
@@ -83,6 +94,7 @@ private:
 	};
 
 	void stop() LIBCAMERA_TSA_EXCLUDES(stateMutex_);
+	void notifyTorchStatus(int status);
 
 	std::shared_ptr<const native_handle_t>
 	acquireBufferHandle(buffer_handle_t slot);
@@ -116,6 +128,7 @@ private:
 
 	std::map<unsigned int, std::unique_ptr<CameraMetadata>> requestTemplates_;
 	const camera3_callback_ops_t *callbacks_;
+	const camera_module_callbacks_t *moduleCallbacks_ = nullptr; /* torch status notify */
 
 	std::vector<CameraStream> streams_;
 
@@ -137,6 +150,12 @@ private:
 
 	int facing_;
 	int orientation_;
+
+	/* Torch / flash LED state. */
+	bool flashAvailable_;
+	bool opened_;
+	bool torchOn_;
+	std::string flashLedPath_;
 
 	CameraMetadata lastSettings_;
 };

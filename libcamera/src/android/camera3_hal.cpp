@@ -5,12 +5,16 @@
  * Android Camera HALv3 module
  */
 
+#include <cerrno>
+#include <cstdlib>
+
 #include <hardware/camera_common.h>
 
 #include <libcamera/base/log.h>
 
 #include "camera_device.h"
 #include "camera_hal_manager.h"
+#include "flash_led.h"
 
 using namespace libcamera;
 
@@ -45,10 +49,18 @@ static int hal_open_legacy([[maybe_unused]] const struct hw_module_t *module,
 	return -ENOSYS;
 }
 
-static int hal_set_torch_mode([[maybe_unused]] const char *camera_id,
-			      [[maybe_unused]] bool enabled)
+static int hal_set_torch_mode(const char *camera_id, bool enabled)
 {
-	return -ENOSYS;
+	if (!camera_id)
+		return -EINVAL;
+
+	char *end = nullptr;
+	errno = 0;
+	unsigned long id = strtoul(camera_id, &end, 10);
+	if (errno || !end || *end != '\0')
+		return -EINVAL;
+
+	return CameraHalManager::instance()->setTorchMode(id, enabled);
 }
 
 /*
@@ -59,6 +71,13 @@ static int hal_set_torch_mode([[maybe_unused]] const char *camera_id,
 static int hal_init()
 {
 	LOG(HAL, Info) << "Initialising Android camera HAL";
+
+	/*
+	 * Make sure the torch is off when the HAL (re)loads: the LED is not
+	 * reset by a camera provider restart, only by the driver being
+	 * unbound. Failures (missing node, no permission) are not fatal.
+	 */
+	FlashLed(FlashLed::defaultPath).setTorch(false);
 
 	CameraHalManager::instance()->init();
 

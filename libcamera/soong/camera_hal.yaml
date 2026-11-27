@@ -16,6 +16,10 @@ cameras:
   "/base/soc/cci@ac4b000/i2c-bus@0/camera@10":
     location: back
     rotation: 0
+    # PM8150L white flash LED (leds-qcom-flash).  Optional: when the node is
+    # absent the HAL keeps reporting "no flash" and set_torch_mode returns
+    # -ENOSYS instead of faking success.
+    flash_led: /sys/class/leds/white:flash
   # ov16a1q (front) on cci0 i2c0 0x36
   "/base/soc/cci@ac4a000/i2c-bus@0/camera@36":
     location: front

@@ -15,6 +15,12 @@
 struct CameraConfigData {
 	int facing = -1;
 	int rotation = -1;
+
+	/*
+	 * Optional LED class flash node (e.g. /sys/class/leds/white:flash)
+	 * used for torch mode. Empty means "use FlashLed::defaultPath".
+	 */
+	std::string flashLedPath;
 };
 
 class CameraHalConfig final : public libcamera::Extensible

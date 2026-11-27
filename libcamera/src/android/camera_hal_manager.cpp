@@ -173,6 +173,9 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
 	/* Create a CameraDevice instance to wrap the libcamera Camera. */
 	std::unique_ptr<CameraDevice> camera = CameraDevice::create(id, cam);
 
+	/* Needed by the camera to report torch_mode_status_change() events. */
+	camera->setModuleCallbacks(callbacks_);
+
 	int ret = camera->initialize(cameraConfigData);
 	if (ret) {
 		LOG(HAL, Error) << "Failed to initialize camera: " << cam->id();
@@ -268,6 +271,19 @@ int CameraHalManager::getCameraInfo(unsigned int id, struct camera_info *info)
 	return 0;
 }
 
+int CameraHalManager::setTorchMode(unsigned int id, bool enable)
+{
+	MutexLocker locker(mutex_);
+
+	CameraDevice *camera = cameraDeviceFromHalId(id);
+	if (!camera) {
+		LOG(HAL, Error) << "Invalid camera id '" << id << "'";
+		return -EINVAL;
+	}
+
+	return camera->setTorchMode(enable);
+}
+
 void CameraHalManager::setCallbacks(const camera_module_callbacks_t *callbacks)
 {
 	callbacks_ = callbacks;
@@ -284,6 +300,9 @@ void CameraHalManager::setCallbacks(const camera_module_callbacks_t *callbacks)
 	 */
 	for (const std::unique_ptr<CameraDevice> &camera : cameras_) {
 		unsigned int id = camera->id();
+
+		camera->setModuleCallbacks(callbacks_);
+
 		if (id >= firstExternalCameraId_)
 			callbacks_->camera_device_status_change(callbacks_, id,
 								CAMERA_DEVICE_STATUS_PRESENT);
