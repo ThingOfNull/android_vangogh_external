@@ -7,6 +7,8 @@
 
 #include "agc.h"
 
+#include <algorithm>
+#include <cmath>
 #include <stdint.h>
 
 #include <libcamera/base/log.h>
@@ -51,10 +53,52 @@ void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, dou
 	static constexpr uint8_t kExpNumeratorUp = kExpDenominator + 1;
 	static constexpr uint8_t kExpNumeratorDown = kExpDenominator - 1;
 
+	/*
+	 * vangogh: statistics only arrive every few frames, so a fixed ~10%
+	 * step needs well over a second to pull a dark start up to target.
+	 * Far from the target, take one step of up to 1.6x (0.6x down) at
+	 * once; near it the ~10% hysteresis step below is kept so the loop
+	 * does not oscillate.  MSV is a monotonic stand-in for brightness,
+	 * so the ratio is only used as a bounded multiplier, never as a
+	 * model.
+	 */
+	static constexpr double kFarError = 0.3;
+	static constexpr double kFarStepUpMax = 1.6;
+	static constexpr double kFarStepDownMin = 0.6;
+
 	int32_t &exposure = frameContext.sensor.exposure;
 	double &again = frameContext.sensor.gain;
 
-	if (exposureMSV < kExposureOptimal - kExposureSatisfactory) {
+	if (exposureMSV > 0.0 &&
+	    std::abs(exposureMSV - kExposureOptimal) > kFarError) {
+		double factor = std::clamp(kExposureOptimal / exposureMSV,
+					   kFarStepDownMin, kFarStepUpMax);
+		int32_t expMax = context.configuration.agc.exposureMax;
+
+		if (factor > 1.0) {
+			double want = exposure * factor;
+
+			/* Fill the exposure first, then make up the rest with gain. */
+			if (want <= expMax) {
+				exposure = static_cast<int32_t>(want);
+			} else {
+				again *= want / std::max(exposure, expMax);
+				exposure = expMax;
+			}
+		} else {
+			/* Drop gain first, then exposure, mirroring the step below. */
+			double newGain = again * factor;
+
+			if (newGain >= context.configuration.agc.again10) {
+				again = newGain;
+			} else {
+				double rest = newGain / context.configuration.agc.again10;
+
+				again = context.configuration.agc.again10;
+				exposure = static_cast<int32_t>(exposure * rest);
+			}
+		}
+	} else if (exposureMSV < kExposureOptimal - kExposureSatisfactory) {
 		if (exposure < context.configuration.agc.exposureMax) {
 			int32_t next = exposure * kExpNumeratorUp / kExpDenominator;
 			if (next - exposure < 1)
@@ -68,9 +112,7 @@ void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, dou
 			else
 				again = next;
 		}
-	}
-
-	if (exposureMSV > kExposureOptimal + kExposureSatisfactory) {
+	} else if (exposureMSV > kExposureOptimal + kExposureSatisfactory) {
 		if (again > context.configuration.agc.again10) {
 			double next = again * kExpNumeratorDown / kExpDenominator;
 			if (again - next < context.configuration.agc.againMinStep)
