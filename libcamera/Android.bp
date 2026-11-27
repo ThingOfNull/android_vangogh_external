@@ -639,6 +639,7 @@ cc_library_shared {
         "src/ipa/simple/algorithms/awb.cpp",
         "src/ipa/simple/algorithms/blc.cpp",
         "src/ipa/simple/algorithms/ccm.cpp",
+        "src/ipa/simple/algorithms/lsc.cpp",
         "src/ipa/simple/algorithms/lut.cpp",
     ],
 }

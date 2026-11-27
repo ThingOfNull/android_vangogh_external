@@ -15,6 +15,16 @@ version: 1
 algorithms:
   - BlackLevel:
       blackLevel: 4096          # 10-bit pedestal 64 (<<6); UNVERIFIED dark frame
+  # Lens shading correction (LSC). Left disabled by default: the software ISP
+  # then does no per-pixel correction at all. To enable it, run a flat-field
+  # calibration and paste the generated grid here as the first algorithm:
+  #   tools/lsc_calib.py --input flat.raw --format raw10p --width W --height H \
+  #       --stride S --grid 17x13 --black 64 --output lsc.yaml
+  # - Lsc:
+  #     grid: [17, 13]          # width x height node counts
+  #     r: [ ... 17*13 floats ... ]   # centre green node = 1.0
+  #     g: [ ... ]
+  #     b: [ ... ]
   - Awb:
   - Ccm:
       ccms:

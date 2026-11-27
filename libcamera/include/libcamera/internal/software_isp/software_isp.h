@@ -98,7 +98,7 @@ private:
 	std::unique_ptr<DebayerCpu> debayer_;
 	Thread ispWorkerThread_;
 	SharedMemObject<DebayerParams> sharedParams_;
-	DebayerParams debayerParams_;
+	DebayerParams debayerParams_{};
 	DmaBufAllocator dmaHeap_;
 	bool ccmEnabled_;
 

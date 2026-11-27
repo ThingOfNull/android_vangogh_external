@@ -135,6 +135,14 @@ private:
 	void setupInputMemcpy(const uint8_t *linePointers[]);
 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
 	void memcpyNextLine(const uint8_t *linePointers[]);
+
+	/* Lens shading correction, applied while copying raw lines into the buffers */
+	void lscUpdate(const DebayerParams::LscGrid &grid);
+	void lscComputeRowGains(int rowOff);
+	unsigned int lscApply(unsigned int val, unsigned int ch,
+			      unsigned int outCol) const;
+	void lscScaleLine(uint8_t *dst, const uint8_t *src, int rowOff);
+
 	void debayerLine(debayerFn fn, uint8_t *dst, const uint8_t *src[],
 			 unsigned int y);
 	void yuvConvertLine(const uint8_t *rgb, unsigned int y);
@@ -174,6 +182,24 @@ private:
 	int64_t frameProcessTime_;
 	unsigned int skipBeforeMeasure_ = 30;
 	unsigned int framesToMeasure_ = 30;
+
+	/*
+	 * Lens shading correction state. When lscActive_ is false none of the
+	 * other LSC members are touched and the raw lines are memcpy'd as before.
+	 */
+	DebayerParams::LscGrid lscGrid_;
+	std::vector<float> lscNodeV_[3];      /* per-row vert. interpolated nodes */
+	std::vector<uint16_t> lscBlockGains_[3]; /* per-16-column block gains, Q8.8 */
+	const uint8_t *processSrc_;           /* top-left of the processed window */
+	unsigned int lscBlocks_;
+	unsigned int lscPaddingPx_;
+	unsigned int lscDiv_;                 /* sample -> 8-bit divisor */
+	unsigned int lscBlackSample_;
+	unsigned int lscWhiteSample_;
+	unsigned int lscBytesPerSample_;
+	uint8_t lscCfa_[2][2];                /* (row parity, col parity) -> 0=R 1=G 2=B */
+	bool lscPacked_;
+	bool lscActive_ = false;
 };
 
 } /* namespace libcamera */

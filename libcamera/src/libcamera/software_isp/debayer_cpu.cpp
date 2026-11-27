@@ -12,6 +12,8 @@
 #include "debayer_cpu.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include <time.h>
@@ -605,6 +607,53 @@ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
 	lineBufferLength_ = window_.width * inputConfig_.bpp / 8 +
 			    2 * lineBufferPadding_;
 
+	/*
+	 * Lens shading correction geometry. The gain grid is not known yet (it
+	 * arrives through DebayerParams); only the input-format dependent
+	 * pieces are set up here so that lscUpdate() only has to copy the grid.
+	 */
+	{
+		BayerFormat bayerFormat =
+			BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
+		const uint8_t r = 0, g = 1, b = 2; /* channel ids */
+
+		lscPacked_ = bayerFormat.packing == BayerFormat::Packing::CSI2;
+		lscDiv_ = lscPacked_ ? 1u : (1u << (bayerFormat.bitDepth - 8));
+		lscBytesPerSample_ = lscPacked_ ? 1u : inputConfig_.bpp / 8;
+		lscPaddingPx_ = inputConfig_.patternSize.width;
+		lscBlocks_ = (window_.width + 15) / 16;
+
+		switch (bayerFormat.order) {
+		case BayerFormat::BGGR:
+			lscCfa_[0][0] = b; lscCfa_[0][1] = g;
+			lscCfa_[1][0] = g; lscCfa_[1][1] = r;
+			break;
+		case BayerFormat::GBRG:
+			lscCfa_[0][0] = g; lscCfa_[0][1] = b;
+			lscCfa_[1][0] = r; lscCfa_[1][1] = g;
+			break;
+		case BayerFormat::GRBG:
+			lscCfa_[0][0] = g; lscCfa_[0][1] = r;
+			lscCfa_[1][0] = b; lscCfa_[1][1] = g;
+			break;
+		case BayerFormat::RGGB:
+			lscCfa_[0][0] = r; lscCfa_[0][1] = g;
+			lscCfa_[1][0] = g; lscCfa_[1][1] = b;
+			break;
+		default:
+			break;
+		}
+
+		for (unsigned int i = 0; i < 3; i++) {
+			lscNodeV_[i].resize(DebayerParams::kLscMaxWidth);
+			lscBlockGains_[i].resize(lscBlocks_);
+		}
+
+		/* Off until a valid grid is received through DebayerParams */
+		lscActive_ = false;
+		lscGrid_.width = 0;
+	}
+
 	if (enableInputMemcpy_) {
 		for (unsigned int i = 0; i <= inputConfig_.patternSize.height; i++)
 			lineBuffers_[i].resize(lineBufferLength_);
@@ -672,6 +721,172 @@ DebayerCpu::strideAndFrameSize(const PixelFormat &outputFormat, const Size &size
 	return std::make_tuple(stride, stride * size.height);
 }
 
+void DebayerCpu::lscUpdate(const DebayerParams::LscGrid &grid)
+{
+	const bool valid = grid.width >= 2 && grid.height >= 2 &&
+			   grid.width <= DebayerParams::kLscMaxWidth &&
+			   grid.height <= DebayerParams::kLscMaxHeight;
+	const bool changed = memcmp(&grid, &lscGrid_, sizeof(grid)) != 0;
+
+	/*
+	 * LSC is applied while copying the raw lines, so it needs the input
+	 * memcpy path. If copying is disabled the correction cannot be applied
+	 * in place without writing to the (possibly uncached) input buffer.
+	 */
+	if (!valid || !enableInputMemcpy_) {
+		if (valid && !enableInputMemcpy_ && changed)
+			LOG(Debayer, Warning)
+				<< "LSC requested but input copy is disabled, ignoring";
+		lscActive_ = false;
+		lscGrid_.width = 0;
+		return;
+	}
+
+	if (changed)
+		lscGrid_ = grid;
+
+	lscBlackSample_ = grid.blackLevel * lscDiv_;
+	lscWhiteSample_ = 255 * lscDiv_;
+	lscActive_ = true;
+}
+
+/*
+ * Compute the per-16-column block gains for the output row \a rowOff, using
+ * the cached grid. The vertical interpolation between the two surrounding
+ * grid rows is done once (the node row), then the horizontal interpolation is
+ * only evaluated at each block centre; the inner pixel loop reads the block
+ * gain directly. This keeps the per-frame cost to ~(gw + blocks) float
+ * operations per line instead of one bilinear evaluation per pixel.
+ */
+void DebayerCpu::lscComputeRowGains(int rowOff)
+{
+	const unsigned int gw = lscGrid_.width;
+	const unsigned int gh = lscGrid_.height;
+	const unsigned int width = window_.width;
+	const unsigned int height = window_.height;
+
+	unsigned int row = rowOff < 0 ? 0 : static_cast<unsigned int>(rowOff);
+	if (row >= height)
+		row = height - 1;
+
+	const double fy = (gh <= 1 || height <= 1) ?
+				  0.0 : static_cast<double>(row) * (gh - 1) / (height - 1);
+	unsigned int y0 = static_cast<unsigned int>(fy);
+	if (y0 >= gh)
+		y0 = gh - 1;
+	const unsigned int y1 = std::min(gh - 1, y0 + 1);
+	const float ty = static_cast<float>(fy - y0);
+
+	for (unsigned int x = 0; x < gw; x++) {
+		const float w0 = lscGrid_.r[y0 * gw + x];
+		const float w1 = lscGrid_.r[y1 * gw + x];
+		lscNodeV_[0][x] = w0 + (w1 - w0) * ty;
+
+		const float g0 = lscGrid_.g[y0 * gw + x];
+		const float g1 = lscGrid_.g[y1 * gw + x];
+		lscNodeV_[1][x] = g0 + (g1 - g0) * ty;
+
+		const float b0 = lscGrid_.b[y0 * gw + x];
+		const float b1 = lscGrid_.b[y1 * gw + x];
+		lscNodeV_[2][x] = b0 + (b1 - b0) * ty;
+	}
+
+	for (unsigned int blk = 0; blk < lscBlocks_; blk++) {
+		unsigned int col = blk * 16 + 8;
+		if (col >= width)
+			col = width - 1;
+
+		const double gxf = (gw <= 1 || width <= 1) ?
+					   0.0 : static_cast<double>(col) * (gw - 1) / (width - 1);
+		unsigned int x0 = static_cast<unsigned int>(gxf);
+		if (x0 >= gw)
+			x0 = gw - 1;
+		const unsigned int x1 = std::min(gw - 1, x0 + 1);
+		const float tx = static_cast<float>(gxf - x0);
+
+		for (unsigned int ch = 0; ch < 3; ch++) {
+			float v = lscNodeV_[ch][x0];
+			v += (lscNodeV_[ch][x1] - v) * tx;
+			v = std::clamp(v, 0.0f, 4.0f);
+			lscBlockGains_[ch][blk] =
+				static_cast<uint16_t>(v * 256.0f + 0.5f);
+		}
+	}
+}
+
+/*
+ * Apply the block gain of the given channel to a single raw sample:
+ * out = (val - black) * gain + black, in Q8.8 fixed point, clamped to full
+ * scale. The black pedestal is preserved so that both the following stats
+ * and the debayer keep the same black level as the uncorrected data.
+ */
+unsigned int DebayerCpu::lscApply(unsigned int val, unsigned int ch,
+				  unsigned int outCol) const
+{
+	const unsigned int gain = lscBlockGains_[ch][outCol >> 4];
+	const int v = static_cast<int>(val) - static_cast<int>(lscBlackSample_);
+
+	if (v <= 0)
+		return lscBlackSample_;
+
+	unsigned int out = (static_cast<unsigned int>(v) * gain +
+			    (lscBlackSample_ << 8)) >> 8;
+	if (out > lscWhiteSample_)
+		out = lscWhiteSample_;
+	return out;
+}
+
+void DebayerCpu::lscScaleLine(uint8_t *dst, const uint8_t *src, int rowOff)
+{
+	lscComputeRowGains(rowOff);
+
+	const unsigned int width = window_.width;
+	const unsigned int padPx = lscPaddingPx_;
+	const unsigned int rowParity = (static_cast<unsigned int>(window_.y) + rowOff) & 1;
+
+	auto clampCol = [width](int c) -> unsigned int {
+		if (c < 0)
+			return 0;
+		if (static_cast<unsigned int>(c) >= width)
+			return width - 1;
+		return static_cast<unsigned int>(c);
+	};
+
+	if (lscPacked_) {
+		/* 5 bytes hold 4 pixels; byte 4 carries the LSBs, unused downstream */
+		const unsigned int bytes = lineBufferLength_;
+		for (unsigned int i = 0; i < bytes; i++) {
+			const unsigned int w = i % 5;
+			if (w == 4) {
+				dst[i] = src[i];
+				continue;
+			}
+			const unsigned int s = (i / 5) * 4 + w;
+			const unsigned int ch = lscCfa_[rowParity][s & 1];
+			const unsigned int col = clampCol(static_cast<int>(s) - static_cast<int>(padPx));
+			dst[i] = static_cast<uint8_t>(lscApply(src[i], ch, col));
+		}
+		return;
+	}
+
+	const unsigned int nSamples = lineBufferLength_ / lscBytesPerSample_;
+	if (lscBytesPerSample_ == 2) {
+		uint16_t *out = reinterpret_cast<uint16_t *>(dst);
+		const uint16_t *in = reinterpret_cast<const uint16_t *>(src);
+		for (unsigned int s = 0; s < nSamples; s++) {
+			const unsigned int ch = lscCfa_[rowParity][s & 1];
+			const unsigned int col = clampCol(static_cast<int>(s) - static_cast<int>(padPx));
+			out[s] = static_cast<uint16_t>(lscApply(in[s], ch, col));
+		}
+	} else {
+		for (unsigned int s = 0; s < nSamples; s++) {
+			const unsigned int ch = lscCfa_[rowParity][s & 1];
+			const unsigned int col = clampCol(static_cast<int>(s) - static_cast<int>(padPx));
+			dst[s] = static_cast<uint8_t>(lscApply(src[s], ch, col));
+		}
+	}
+}
+
 void DebayerCpu::setupInputMemcpy(const uint8_t *linePointers[])
 {
 	const unsigned int patternHeight = inputConfig_.patternSize.height;
@@ -680,10 +895,17 @@ void DebayerCpu::setupInputMemcpy(const uint8_t *linePointers[])
 		return;
 
 	for (unsigned int i = 0; i < patternHeight; i++) {
-		memcpy(lineBuffers_[i].data(),
-		       linePointers[i + 1] - lineBufferPadding_,
-		       lineBufferLength_);
-		linePointers[i + 1] = lineBuffers_[i].data() + lineBufferPadding_;
+		const uint8_t *srcPtr = linePointers[i + 1] - lineBufferPadding_;
+		uint8_t *buf = lineBuffers_[i].data();
+
+		if (lscActive_) {
+			const int rowOff = (linePointers[i + 1] - processSrc_) /
+					   (ptrdiff_t)inputConfig_.stride;
+			lscScaleLine(buf, srcPtr, rowOff);
+		} else {
+			memcpy(buf, srcPtr, lineBufferLength_);
+		}
+		linePointers[i + 1] = buf + lineBufferPadding_;
 	}
 
 	/* Point lineBufferIndex_ to first unused lineBuffer */
@@ -708,10 +930,18 @@ void DebayerCpu::memcpyNextLine(const uint8_t *linePointers[])
 	if (!enableInputMemcpy_)
 		return;
 
-	memcpy(lineBuffers_[lineBufferIndex_].data(),
-	       linePointers[patternHeight] - lineBufferPadding_,
-	       lineBufferLength_);
-	linePointers[patternHeight] = lineBuffers_[lineBufferIndex_].data() + lineBufferPadding_;
+	uint8_t *buf = lineBuffers_[lineBufferIndex_].data();
+
+	if (lscActive_) {
+		const int rowOff = (linePointers[patternHeight] - processSrc_) /
+				   (ptrdiff_t)inputConfig_.stride;
+		lscScaleLine(buf, linePointers[patternHeight] - lineBufferPadding_,
+			     rowOff);
+	} else {
+		memcpy(buf, linePointers[patternHeight] - lineBufferPadding_,
+		       lineBufferLength_);
+	}
+	linePointers[patternHeight] = buf + lineBufferPadding_;
 
 	lineBufferIndex_ = (lineBufferIndex_ + 1) % (patternHeight + 1);
 }
@@ -794,6 +1024,7 @@ void DebayerCpu::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
 
 	/* Adjust src to top left corner of the window */
 	src += window_.y * inputConfig_.stride + window_.x * inputConfig_.bpp / 8;
+	processSrc_ = src;
 
 	/* [x] becomes [x - 1] after initial shiftLinePointers() call */
 	if (window_.y) {
@@ -858,6 +1089,7 @@ void DebayerCpu::process4(uint32_t frame, const uint8_t *src, uint8_t *dst)
 
 	/* Adjust src to top left corner of the window */
 	src += window_.y * inputConfig_.stride + window_.x * inputConfig_.bpp / 8;
+	processSrc_ = src;
 
 	/* [x] becomes [x - 1] after initial shiftLinePointers() call */
 	linePointers[1] = src - 2 * inputConfig_.stride;
@@ -948,6 +1180,13 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 		blueCcm_ = params.blueCcm;
 	}
 	gammaLut_ = params.gammaLut;
+
+	/*
+	 * Enable per-pixel lens shading correction if the IPA provided a grid.
+	 * When no grid is configured (lsc.width == 0) lscActive_ stays false
+	 * and the raw lines are memcpy'd unchanged, so there is no overhead.
+	 */
+	lscUpdate(params.lsc);
 
 	/* Copy metadata from the input buffer */
 	FrameMetadata &metadata = output->_d()->metadata();

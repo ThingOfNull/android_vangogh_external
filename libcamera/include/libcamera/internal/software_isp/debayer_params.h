@@ -18,6 +18,30 @@ namespace libcamera {
 struct DebayerParams {
 	static constexpr unsigned int kRGBLookupSize = 256;
 
+	/*
+	 * Lens shading correction grid.
+	 *
+	 * The gain at a pixel is obtained by bilinear interpolation of the
+	 * r/g/b nodes: node (0,0) maps to the top-left and node
+	 * (width-1,height-1) to the bottom-right of the processed window.
+	 * Gains are normalised so that the central green node equals 1.0: the
+	 * r and b nodes correct both colour and luminance shading, the g nodes
+	 * correct luminance shading only.  A zero width disables LSC, in which
+	 * case the debayer performs no extra per-pixel work at all.
+	 */
+	static constexpr unsigned int kLscMaxWidth = 33;
+	static constexpr unsigned int kLscMaxHeight = 33;
+
+	struct LscGrid {
+		uint8_t width = 0;
+		uint8_t height = 0;
+		/* 8-bit black level, subtracted before and re-added after the gain */
+		uint8_t blackLevel = 0;
+		std::array<float, kLscMaxWidth * kLscMaxHeight> r{};
+		std::array<float, kLscMaxWidth * kLscMaxHeight> g{};
+		std::array<float, kLscMaxWidth * kLscMaxHeight> b{};
+	};
+
 	struct CcmColumn {
 		int16_t r;
 		int16_t g;
@@ -49,6 +73,9 @@ struct DebayerParams {
 	CcmLookupTable greenCcm;
 	CcmLookupTable blueCcm;
 	LookupTable gammaLut;
+
+	/* Lens shading correction, disabled (width == 0) unless configured */
+	LscGrid lsc;
 };
 
 } /* namespace libcamera */
