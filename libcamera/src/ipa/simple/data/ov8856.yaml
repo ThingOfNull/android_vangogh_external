@@ -1,25 +1,60 @@
 # SPDX-License-Identifier: CC0-1.0
+# Rear camera OV8856 (Xiaomi Mi 10 Lite Zoom / SM7250 "vangogh", ultra-wide
+# module used as the rear camera). The V4L2 subdevice entity name is
+# "ov8856 6-0010", so libcamera's model() resolves to "ov8856" and this file
+# must use that exact name.
 %YAML 1.1
 ---
 version: 1
 algorithms:
   # OV8856 black pedestal taken as 10-bit 64 (0x40), expressed in the
   # 16-bit tuning scale (64 << 6 = 4096). This matches the libcamera
-  # convention for 10-bit OV sensors (ov8865/imx219/imx258 etc.); the
-  # vendor QTI sensormodule .bin has no explicit BlackLevel tag.
-  # Source: libcamera CameraSensorHelper convention + OV8856 datasheet
-  # pedestal. UNVERIFIED against a dark frame.
+  # convention for 10-bit OV sensors (ov8865/imx219/imx258 etc.) and the
+  # kernel driver default. UNVERIFIED against a dark frame (no dark frame
+  # could be captured under the read-only adb restriction).
   - BlackLevel:
       blackLevel: 4096
   - Awb:
-  # No CCM until the sensor has been characterised with a colour chart.
-  # Enabling an untuned matrix degrades rather than improves colour.
-  # - Ccm:
-  #     ccms:
-  #       - ct: 6500
-  #         ccm: [ 1, 0, 0,
-  #                0, 1, 0,
-  #                0, 0, 1]
+  # Colour correction matrices taken verbatim from the vendor factory tuning
+  # blob shipped for this exact sensor module:
+  #   /vendor/lib64/camera/com.qti.tuned.monet_ofilm_ultra_ov8856.bin
+  #   (QTI "Parameter Parser V2.0.0" container; module "mod_cc13",
+  #    cct_data payload at table offset 0x31a8, 5 x 3x3 float CCMs).
+  # (The sunny module variant, com.qti.tuned.monet_sunny_ultra_ov8856.bin,
+  #  differs only in the 2800-3200 K matrix.)
+  # The vendor blob stores each CCM as row-major float[9] together with the
+  # CCT trigger range [start, end] it applies to. Row sums are 1.0 (neutral
+  # in = neutral out), i.e. the matrices are meant to be applied *after*
+  # white balance, which is exactly where the simple IPA applies them
+  # (Lut::prepare() composes them with the AWB gains).
+  # The "ct" knot of each matrix is the centre of its vendor CCT range:
+  #   [1..2500] -> 1250, [2800..3200] -> 3000, [3600..4300] -> 3950,
+  #   [4800..5500] -> 5150, [5800..10000] -> 7900.
+  # libcamera interpolates linearly between knots instead of hard-switching
+  # as the vendor ISP does, which only smooths transitions.
+  # Extraction tool: qti_cc13_table.py (see the camcolor2 handoff notes).
+  - Ccm:
+      ccms:
+        - ct: 1250
+          ccm: [ 1.917800, -1.026765, 0.108965,
+                -0.340911, 1.239710, 0.101201,
+                -0.265696, -1.420111, 2.685807 ]
+        - ct: 3000
+          ccm: [ 1.917800, -1.026765, 0.108965,
+                -0.440911, 1.339710, 0.101201,
+                -0.065696, -1.420111, 2.485807 ]
+        - ct: 3950
+          ccm: [ 2.011876, -1.398364, 0.386489,
+                -0.224211, 1.308133, -0.083922,
+                 0.029262, -1.363648, 2.334387 ]
+        - ct: 5150
+          ccm: [ 2.051725, -1.300763, 0.249037,
+                -0.228464, 1.387832, -0.159368,
+                 0.115531, -1.729688, 2.614157 ]
+        - ct: 7900
+          ccm: [ 1.971782, -1.079934, 0.108152,
+                -0.145039, 1.321721, -0.176682,
+                 0.075596, -0.889578, 1.813982 ]
   - Lut:
   - Agc:
 ...
