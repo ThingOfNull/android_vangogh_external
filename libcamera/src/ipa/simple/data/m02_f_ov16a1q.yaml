@@ -1,62 +1,47 @@
 # SPDX-License-Identifier: CC0-1.0
-# Front camera OV16A1Q; the V4L2 subdevice entity name is
-# "m02_f_ov16a1q 4-0036", so libcamera's model() resolves to
-# "m02_f_ov16a1q" and this file must use that exact name.
-# The sensor is driven in 2x2 binned mode (2304x1728 SBGGR10).
+# Front camera OV16A1Q (V4L2 subdevice entity "m02_f_ov16a1q 4-0036"),
+# driven in 2x2-binned 2304x1728 SBGGR10. Binning preserves the CFA phase and
+# channel order, so the CCM applies unchanged.
+#
+# camcolor4 set k=0.5: factory QTI CCM (monet_ofilm_front_ov16a1q.bin,
+# mod_cc13 cct_data @0x53850, offsets/ct verified offline with
+# qti_cc13_table.py) scaled toward identity: M' = I + 0.5*(M - I).
+# Rows still sum to 1.0 (neutral preserved). The full-strength version
+# (camcolor2) over-amplified the simple-AWB residual into deep green; see the
+# rear file header for the pipeline reasoning.
 %YAML 1.1
 ---
 version: 1
 algorithms:
-  # OV16A1Q black pedestal taken as 10-bit 64 (0x40), expressed in the
-  # 16-bit tuning scale (64 << 6 = 4096), matching libcamera's 10-bit
-  # OV sensor convention (ov8865/imx219/imx258 etc.).
-  # Source: libcamera CameraSensorHelper convention + OV16A1Q datasheet
-  # pedestal. UNVERIFIED against a dark frame (no dark frame could be
-  # captured under the read-only adb restriction). 2x2 binning does not
-  # change the black pedestal.
   - BlackLevel:
-      blackLevel: 4096
+      blackLevel: 4096          # 10-bit pedestal 64 (<<6); UNVERIFIED dark frame
   - Awb:
-  # Colour correction matrices taken verbatim from the vendor factory tuning
-  # blob shipped for this exact sensor module:
-  #   /vendor/lib64/camera/com.qti.tuned.monet_ofilm_front_ov16a1q.bin
-  #   (QTI "Parameter Parser V2.0.0" container; module "mod_cc13",
-  #    first cct_data payload at table offset 0x53850, 6 x 3x3 float CCMs).
-  # The vendor blob stores each CCM as row-major float[9] together with the
-  # CCT trigger range [start, end] it applies to. Row sums are 1.0 (neutral
-  # in = neutral out), i.e. the matrices are meant to be applied *after*
-  # white balance, which is where the simple IPA applies them
-  # (Lut::prepare() composes them with the AWB gains).
-  # "ct" knots are the centres of the vendor CCT ranges:
-  #   [1..2500] -> 1250, [2600..3200] -> 2900, [3700..4400] -> 4050,
-  #   [4800..5500] -> 5150, [6300..6700] -> 6500, [7300..10000] -> 8650.
-  # Extraction tool: qti_cc13_table.py (see the camcolor2 handoff notes).
   - Ccm:
       ccms:
         - ct: 1250
-          ccm: [ 1.443000, -0.249800, -0.193400,
-                -0.294500, 1.530800, -0.236300,
-                -0.241300, -0.234000, 1.475300 ]
+          ccm: [  1.221500, -0.124900, -0.096700,
+                 -0.147250,  1.265400, -0.118150,
+                 -0.120650, -0.117000,  1.237650 ]
         - ct: 2900
-          ccm: [ 1.560559, -0.645844, 0.085284,
-                -0.260728, 1.151276, 0.109452,
-                -0.103594, -0.616547, 1.720140 ]
+          ccm: [  1.280280, -0.322922,  0.042642,
+                 -0.130364,  1.075638,  0.054726,
+                 -0.051797, -0.308273,  1.360070 ]
         - ct: 4050
-          ccm: [ 1.514533, -0.701786, 0.187253,
-                -0.203336, 1.311346, -0.108010,
-                -0.023392, -0.632137, 1.655529 ]
+          ccm: [  1.257267, -0.350893,  0.093627,
+                 -0.101668,  1.155673, -0.054005,
+                 -0.011696, -0.316068,  1.327765 ]
         - ct: 5150
-          ccm: [ 1.580700, -0.693100, 0.112400,
-                -0.194800, 1.295000, -0.100200,
-                 0.005600, -0.714100, 1.708500 ]
+          ccm: [  1.290350, -0.346550,  0.056200,
+                 -0.097400,  1.147500, -0.050100,
+                  0.002800, -0.357050,  1.354250 ]
         - ct: 6500
-          ccm: [ 1.677964, -0.756038, 0.078074,
-                 0.024456, 1.052744, -0.077200,
-                 0.128879, -0.719305, 1.590427 ]
+          ccm: [  1.338982, -0.378019,  0.039037,
+                  0.012228,  1.026372, -0.038600,
+                  0.064439, -0.359652,  1.295214 ]
         - ct: 8650
-          ccm: [ 1.734400, -0.768000, 0.033900,
-                -0.125900, 1.407000, -0.281100,
-                -0.006640, -0.583200, 1.589000 ]
+          ccm: [  1.367200, -0.384000,  0.016950,
+                 -0.062950,  1.203500, -0.140550,
+                 -0.003320, -0.291600,  1.294500 ]
   - Lut:
   - Agc:
 ...
