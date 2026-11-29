@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: CC0-1.0
+# Rear periscope telephoto camera OV08A10 (vangogh_sunny_tele_ov08a10.bin).
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+      # Factory QTI refPtV1 Planckian locus (com.qti.tuned.vangogh_sunny_tele_ov08a10.bin):
+      # D75 (7500K), D65 (6500K), D50 (5000K), TL84 (4000K), A (2856K).
+      locus: [
+        0.4260, 0.7732, 7500,
+        0.4483, 0.7046, 6500,
+        0.5225, 0.6051, 5000,
+        0.5802, 0.4852, 4000,
+        0.8510, 0.4412, 2856
+      ]
+      anchor: [ 0.5514, 0.5452, 4500 ]
+  - Ccm:
+      # Factory QTI mod_cc13 from com.qti.tuned.vangogh_sunny_tele_ov08a10.bin
+      ccms:
+        - ct: 4000
+          ccm: [  1.63228, -0.70369,  0.07141,
+                 -0.20676,  1.44654, -0.23978,
+                 -0.02848, -0.91403,  1.94251 ]
+        - ct: 6500
+          ccm: [  1.63228, -0.70369,  0.07141,
+                 -0.20676,  1.44654, -0.23978,
+                 -0.02848, -0.91403,  1.94251 ]
+  - Lut:
+  - Agc:
+...

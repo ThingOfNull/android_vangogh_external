@@ -435,7 +435,10 @@ int CameraDevice::initialize(const CameraConfigData *cameraConfigData)
 		      : FlashLed::defaultPath;
 
 	int ret = capabilities_.initialize(camera_, orientation_, facing_,
-					   flashLedPath_);
+					   flashLedPath_,
+					   cameraConfigData ? cameraConfigData->focalLength : 0.0f,
+					   cameraConfigData ? cameraConfigData->sensorWidthMm : 0.0f,
+					   cameraConfigData ? cameraConfigData->sensorHeightMm : 0.0f);
 	if (ret)
 		return ret;
 

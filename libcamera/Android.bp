@@ -763,6 +763,8 @@ prebuilt_etc {
         "src/ipa/simple/data/uncalibrated.yaml",
         "src/ipa/simple/data/m02_f_ov16a1q.yaml",
         "src/ipa/simple/data/ov8856.yaml",
+        "src/ipa/simple/data/gc02m1.yaml",
+        "src/ipa/simple/data/ov08a10.yaml",
     ],
     sub_dir: "camera/libcamera/ipa/simple",
 }

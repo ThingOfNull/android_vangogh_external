@@ -28,7 +28,10 @@ public:
 
 	int initialize(std::shared_ptr<libcamera::Camera> camera,
 		       int orientation, int facing,
-		       const std::string &flashLedPath);
+		       const std::string &flashLedPath,
+		       float focalLength = 0.0f,
+		       float sensorWidthMm = 0.0f,
+		       float sensorHeightMm = 0.0f);
 
 	CameraMetadata *staticMetadata() const { return staticMetadata_.get(); }
 	libcamera::PixelFormat toPixelFormat(int format) const;
@@ -78,6 +81,9 @@ private:
 	bool rawStreamAvailable_;
 	bool flashAvailable_ = false;
 	std::string flashLedPath_;
+	float focalLength_ = 0.0f;
+	float sensorWidthMm_ = 0.0f;
+	float sensorHeightMm_ = 0.0f;
 	int64_t maxFrameDuration_;
 	camera_metadata_enum_android_info_supported_hardware_level hwLevel_;
 	std::set<camera_metadata_enum_android_request_available_capabilities> capabilities_;

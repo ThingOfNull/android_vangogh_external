@@ -34,6 +34,7 @@ private:
 	int parseLocation(const YamlObject &, CameraConfigData &cameraConfigData);
 	int parseRotation(const YamlObject &, CameraConfigData &cameraConfigData);
 	void parseFlashLed(const YamlObject &, CameraConfigData &cameraConfigData);
+	void parseLensInfo(const YamlObject &, CameraConfigData &cameraConfigData);
 
 	std::map<std::string, CameraConfigData> *cameras_;
 };
@@ -110,6 +111,9 @@ int CameraHalConfig::Private::parseCameraConfigData(const std::string &cameraId,
 	/* Parse optional property "flash_led" */
 	parseFlashLed(cameraObject, cameraConfigData);
 
+	/* Parse optional lens focal_length / sensor_width_mm / sensor_height_mm */
+	parseLensInfo(cameraObject, cameraConfigData);
+
 	return 0;
 }
 
@@ -160,6 +164,22 @@ void CameraHalConfig::Private::parseFlashLed(const YamlObject &cameraObject,
 		return;
 
 	cameraConfigData.flashLedPath = cameraObject["flash_led"].get<std::string>("");
+}
+
+void CameraHalConfig::Private::parseLensInfo(const YamlObject &cameraObject,
+					     CameraConfigData &cameraConfigData)
+{
+	if (cameraObject.contains("camera_id"))
+		cameraConfigData.cameraId = cameraObject["camera_id"].get<int32_t>(-1);
+	if (cameraObject.contains("focal_length"))
+		cameraConfigData.focalLength = static_cast<float>(
+			cameraObject["focal_length"].get<double>(0.0));
+	if (cameraObject.contains("sensor_width_mm"))
+		cameraConfigData.sensorWidthMm = static_cast<float>(
+			cameraObject["sensor_width_mm"].get<double>(0.0));
+	if (cameraObject.contains("sensor_height_mm"))
+		cameraConfigData.sensorHeightMm = static_cast<float>(
+			cameraObject["sensor_height_mm"].get<double>(0.0));
 }
 
 CameraHalConfig::CameraHalConfig()

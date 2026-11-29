@@ -156,15 +156,22 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
 	uint64_t sumG = 0;                \
 	uint64_t sumB = 0;
 
-#define SWSTATS_ACCUMULATE_LINE_STATS(div) \
-	sumR += r;                         \
-	sumG += g;                         \
-	sumB += b;                         \
-                                           \
-	yVal = r * kRedYMul;               \
-	yVal += g * kGreenYMul;            \
-	yVal += b * kBlueYMul;             \
-	stats_.yHistogram[yVal * SwIspStats::kYHistogramSize / (256 * 256 * (div))]++;
+#define SWSTATS_ACCUMULATE_LINE_STATS(div)                                                      \
+	yVal = r * kRedYMul;                                                                    \
+	yVal += g * kGreenYMul;                                                                 \
+	yVal += b * kBlueYMul;                                                                  \
+	{                                                                                       \
+		const unsigned int histIdx =                                                    \
+			yVal * SwIspStats::kYHistogramSize / (256 * 256 * (div));               \
+		stats_.yHistogram[histIdx]++;                                                   \
+		/* Exclude highlights (Y >= 192, histIdx >= 48) from AWB sums so clipped        \
+		 * lamps/sky (where G clips before R/B) do not bias AWB green. */               \
+		if (histIdx < 48) {                                                             \
+			sumR += r;                                                              \
+			sumG += g;                                                              \
+			sumB += b;                                                              \
+		}                                                                               \
+	}
 
 #define SWSTATS_FINISH_LINE_STATS() \
 	stats_.sumR_ += sumR;       \

@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: CC0-1.0
+# Rear macro camera GC02M1 (monet_ofilm_macro_gc02m1.bin).
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+      # Factory QTI refPtV1 Planckian locus (com.qti.tuned.monet_ofilm_macro_gc02m1.bin):
+      # D75 (7500K), D65 (6500K), D50 (5000K), TL84 (4000K), A (2856K).
+      locus: [
+        0.4666, 0.7308, 7500,
+        0.4921, 0.6871, 6500,
+        0.5339, 0.5899, 5000,
+        0.5948, 0.5065, 4000,
+        0.8589, 0.4460, 2856
+      ]
+      anchor: [ 0.5644, 0.5482, 4500 ]
+  - Ccm:
+      # Factory QTI mod_cc13 from com.qti.tuned.monet_ofilm_macro_gc02m1.bin
+      ccms:
+        - ct: 4000
+          ccm: [  1.41250, -0.47660,  0.06411,
+                 -0.12950,  1.34180, -0.21230,
+                 -0.00390, -0.58260,  1.58650 ]
+        - ct: 6500
+          ccm: [  1.41250, -0.47660,  0.06411,
+                 -0.12950,  1.34180, -0.21230,
+                 -0.00390, -0.58260,  1.58650 ]
+  - Lut:
+  - Agc:
+...

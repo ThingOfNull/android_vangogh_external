@@ -118,32 +118,46 @@ void Lut::prepare(IPAContext &context,
 			   gammaTableSize;
 
 	if (!context.ccmEnabled) {
+		const double blackIndex =
+			context.activeState.blc.level * gammaTableSize / 256.0;
 		for (unsigned int i = 0; i < DebayerParams::kRGBLookupSize; i++) {
-			/* Apply gamma after gain! */
-			const RGB<float> lutGains = (gains * i / div).min(gammaTableSize - 1);
+			/* Subtract black level before gain, then apply gamma. */
+			const float sig = static_cast<float>(
+				std::max(0.0, i / div - blackIndex));
+			const RGB<float> lutGains =
+				(gains * sig + static_cast<float>(blackIndex))
+					.min(gammaTableSize - 1);
 			params->red[i] = gammaTable[static_cast<unsigned int>(lutGains.r())];
 			params->green[i] = gammaTable[static_cast<unsigned int>(lutGains.g())];
 			params->blue[i] = gammaTable[static_cast<unsigned int>(lutGains.b())];
 		}
-	} else if (context.activeState.ccm.changed || gammaUpdateNeeded) {
-		Matrix<float, 3, 3> gainCcm = { { gains.r(), 0, 0,
-						  0, gains.g(), 0,
-						  0, 0, gains.b() } };
-		auto ccm = context.activeState.ccm.ccm * gainCcm;
+	} else {
+		const auto &ccm = context.activeState.ccm.ccm;
 		auto &red = params->redCcm;
 		auto &green = params->greenCcm;
 		auto &blue = params->blueCcm;
+		const unsigned int black = context.activeState.blc.level;
+		const unsigned int blackIndex = black * gammaTableSize / 256;
+		const float maxSig =
+			static_cast<float>(DebayerParams::kRGBLookupSize - 1 - black);
 		for (unsigned int i = 0; i < DebayerParams::kRGBLookupSize; i++) {
-			red[i].r = ccmValue(i, ccm[0][0]);
-			red[i].g = ccmValue(i, ccm[1][0]);
-			red[i].b = ccmValue(i, ccm[2][0]);
-			green[i].r = ccmValue(i, ccm[0][1]);
-			green[i].g = ccmValue(i, ccm[1][1]);
-			green[i].b = ccmValue(i, ccm[2][1]);
-			blue[i].r = ccmValue(i, ccm[0][2]);
-			blue[i].g = ccmValue(i, ccm[1][2]);
-			blue[i].b = ccmValue(i, ccm[2][2]);
-			params->gammaLut[i] = gammaTable[i / div];
+			const float sig = i > black ? static_cast<float>(i - black) : 0.0f;
+			const float rWb = std::min(sig * gains.r(), maxSig);
+			const float gWb = std::min(sig * gains.g(), maxSig);
+			const float bWb = std::min(sig * gains.b(), maxSig);
+			red[i].r = static_cast<int16_t>(std::round(rWb * ccm[0][0]));
+			red[i].g = static_cast<int16_t>(std::round(rWb * ccm[1][0]));
+			red[i].b = static_cast<int16_t>(std::round(rWb * ccm[2][0]));
+			green[i].r = static_cast<int16_t>(std::round(gWb * ccm[0][1]));
+			green[i].g = static_cast<int16_t>(std::round(gWb * ccm[1][1]));
+			green[i].b = static_cast<int16_t>(std::round(gWb * ccm[2][1]));
+			blue[i].r = static_cast<int16_t>(std::round(bWb * ccm[0][2]));
+			blue[i].g = static_cast<int16_t>(std::round(bWb * ccm[1][2]));
+			blue[i].b = static_cast<int16_t>(std::round(bWb * ccm[2][2]));
+			const unsigned int gIdx = std::min(
+				gammaTableSize - 1,
+				blackIndex + static_cast<unsigned int>(i / div));
+			params->gammaLut[i] = gammaTable[gIdx];
 		}
 	}
 }

@@ -170,6 +170,11 @@ void CameraHalManager::cameraAdded(std::shared_ptr<Camera> cam)
 		return;
 	}
 
+	if (isCameraNew && !isCameraExternal && cameraConfigData &&
+	    cameraConfigData->cameraId >= 0) {
+		id = static_cast<unsigned int>(cameraConfigData->cameraId);
+	}
+
 	/* Create a CameraDevice instance to wrap the libcamera Camera. */
 	std::unique_ptr<CameraDevice> camera = CameraDevice::create(id, cam);
 

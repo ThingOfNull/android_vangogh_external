@@ -1,26 +1,51 @@
 # SPDX-License-Identifier: CC0-1.0
 #
 # libcamera Android HAL configuration for vangogh (SM7250).
-#
-# The keys are camera IDs as assembled by libcamera's CameraSensor::generateId():
-# the sensor's device-tree node path with the "/sys/firmware/devicetree" prefix
-# stripped (e.g. "/soc@0/cci@ac4c000/i2c-bus@0/camera@10").
-#
-# Every internal camera MUST have an entry whose key is exactly the libcamera
-# camera id: the HAL drops internal cameras that have no matching entry.
-# The placeholder below is replaced with the real id once `cam -l` has been run
-# on the device (see CAMERA-LIBCAMERA-73.md).
+# Deterministic camera_id mapping:
+#   0 = Back Ultrawide (ov8856, 1x default rear with flash)
+#   1 = Front (ov16a1q, 2304x1728 2x2-binned color)
+#   2 = Back Macro (gc02m1, 2x pill)
+#   3 = Back 5x Periscope Telephoto (ov08a10, 5x pill)
 
 cameras:
-  # ov8856 (ultrawide, rear) on cci1 i2c0 0x10
+  # ov8856 (ultrawide 8MP, rear default while 48MP wide is disabled) on cci1 i2c0 0x10
   "/base/soc/cci@ac4b000/i2c-bus@0/camera@10":
+    camera_id: 0
     location: back
     rotation: 0
-    # PM8150L white flash LED (leds-qcom-flash).  Optional: when the node is
-    # absent the HAL keeps reporting "no flash" and set_torch_mode returns
-    # -ENOSYS instead of faking success.
     flash_led: /sys/class/leds/white:flash
-  # ov16a1q (front) on cci0 i2c0 0x36
+    focal_length: 1.88
+    sensor_width_mm: 3.67
+    sensor_height_mm: 2.76
+  # ov16a1q (front 16MP -> 2x2 binned 2304x1728) on cci0 i2c0 0x36
   "/base/soc/cci@ac4a000/i2c-bus@0/camera@36":
+    camera_id: 1
     location: front
     rotation: 0
+    focal_length: 3.50
+    sensor_width_mm: 4.66
+    sensor_height_mm: 3.50
+  # gc02m1 (rear macro 2MP on CSIPHY2 combo) on cci0 i2c0 0x10
+  "/base/soc/cci@ac4a000/i2c-bus@0/camera@10":
+    camera_id: 2
+    location: back
+    rotation: 0
+    focal_length: 4.50
+    sensor_width_mm: 3.67
+    sensor_height_mm: 2.76
+  # ov08a10 (rear 5x periscope telephoto 8MP) on cci1 i2c0 0x36
+  "/base/soc/cci@ac4b000/i2c-bus@0/camera@36":
+    camera_id: 3
+    location: back
+    rotation: 0
+    focal_length: 11.80
+    sensor_width_mm: 3.67
+    sensor_height_mm: 2.76
+  # ov48b2q (rear main 48MP, currently disabled in DT) on cci0 i2c1 0x36
+  "/base/soc/cci@ac4a000/i2c-bus@1/camera@36":
+    camera_id: 4
+    location: back
+    rotation: 0
+    focal_length: 5.43
+    sensor_width_mm: 6.40
+    sensor_height_mm: 4.80

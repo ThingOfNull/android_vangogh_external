@@ -403,12 +403,18 @@ void CameraCapabilities::computeHwLevel(
 
 int CameraCapabilities::initialize(std::shared_ptr<Camera> camera,
 				   int orientation, int facing,
-				   const std::string &flashLedPath)
+				   const std::string &flashLedPath,
+				   float focalLength,
+				   float sensorWidthMm,
+				   float sensorHeightMm)
 {
 	camera_ = camera;
 	orientation_ = orientation;
 	facing_ = facing;
 	flashLedPath_ = flashLedPath;
+	focalLength_ = focalLength;
+	sensorWidthMm_ = sensorWidthMm;
+	sensorHeightMm_ = sensorHeightMm;
 	rawStreamAvailable_ = false;
 	maxFrameDuration_ = 0;
 
@@ -1078,7 +1084,14 @@ int CameraCapabilities::initializeStaticMetadata()
 	}
 
 	const auto &cellSize = properties.get<Size>(properties::UnitCellSize);
-	if (cellSize) {
+	if (sensorWidthMm_ > 0.0f && sensorHeightMm_ > 0.0f) {
+		std::array<float, 2> physicalSize{
+			sensorWidthMm_,
+			sensorHeightMm_
+		};
+		staticMetadata_->addEntry(ANDROID_SENSOR_INFO_PHYSICAL_SIZE,
+					  physicalSize);
+	} else if (cellSize) {
 		std::array<float, 2> physicalSize{
 			cellSize->width * pixelArraySize[0] / 1e6f,
 			cellSize->height * pixelArraySize[1] / 1e6f
@@ -1307,7 +1320,7 @@ int CameraCapabilities::initializeStaticMetadata()
 	staticMetadata_->addEntry(ANDROID_LENS_FACING, lensFacing);
 
 	std::vector<float> lensFocalLengths = {
-		1,
+		focalLength_ > 0.0f ? focalLength_ : 1.0f,
 	};
 	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS,
 				  lensFocalLengths);

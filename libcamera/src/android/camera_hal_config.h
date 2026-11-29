@@ -21,6 +21,12 @@ struct CameraConfigData {
 	 * used for torch mode. Empty means "use FlashLed::defaultPath".
 	 */
 	std::string flashLedPath;
+
+	/* Optional deterministic Android HAL camera ID, lens focal length, and sensor size. */
+	int cameraId = -1;
+	float focalLength = 0.0f;
+	float sensorWidthMm = 0.0f;
+	float sensorHeightMm = 0.0f;
 };
 
 class CameraHalConfig final : public libcamera::Extensible
