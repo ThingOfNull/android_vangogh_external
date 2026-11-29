@@ -765,6 +765,7 @@ prebuilt_etc {
         "src/ipa/simple/data/ov8856.yaml",
         "src/ipa/simple/data/gc02m1.yaml",
         "src/ipa/simple/data/ov08a10.yaml",
+        "src/ipa/simple/data/ov48b2q.yaml",
     ],
     sub_dir: "camera/libcamera/ipa/simple",
 }

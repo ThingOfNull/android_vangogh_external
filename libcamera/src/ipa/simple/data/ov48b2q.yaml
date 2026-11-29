@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: CC0-1.0
+# Rear 1x wide camera OV48B2Q (com.qti.tuned.monet_ofilm_wide_ov48b2q.bin).
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+      # Factory QTI refPtV1 Planckian locus (D75, D65, D50, TL84, A).
+      locus: [
+        0.4921, 0.6571, 7500,
+        0.5178, 0.5988, 6500,
+        0.6035, 0.5143, 5000,
+        0.6995, 0.4046, 4000,
+        0.9234, 0.3334, 2856
+      ]
+      anchor: [ 0.6515, 0.4594, 4500 ]
+  - Ccm:
+      # Factory QTI mod_cc13 from com.qti.tuned.monet_ofilm_wide_ov48b2q.bin
+      ccms:
+        - ct: 4000
+          ccm: [  1.81854, -0.83837,  0.01983,
+                 -0.24670,  1.57214, -0.32545,
+                 -0.01114, -0.68476,  1.69590 ]
+        - ct: 6500
+          ccm: [  1.81854, -0.83837,  0.01983,
+                 -0.24670,  1.57214, -0.32545,
+                 -0.01114, -0.68476,  1.69590 ]
+  - Lut:
+  - Agc:
+...
